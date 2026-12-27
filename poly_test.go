@@ -213,3 +213,66 @@ func TestCoreRollback(t *testing.T) {
 		t.Fatal("old process not restored")
 	}
 }
+
+func TestAutomaticPanelTLS(t *testing.T) {
+	dir := t.TempDir()
+	file := filepath.Join(dir, "admin.json")
+	chain, key := filepath.Join(dir, "chain"), filepath.Join(dir, "key")
+	write := func(path string, data string) {
+		t.Helper()
+		if err := os.WriteFile(path, []byte(data), 0600); err != nil {
+			t.Fatal(err)
+		}
+	}
+	write(file, `{"Bind":"127.0.0.1","Port":20531,"Hash":"keep"}`)
+	cert := fixture(t)
+	write(chain, cert.PEM)
+	write(key, cert.Key)
+	run := func(args ...string) Settings {
+		t.Helper()
+		s, err := admin(file, args)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return s
+	}
+	if _, err := admin(file, []string{"auto-https", chain, key, "other.example.org"}); err == nil || run("serve").HTTPS {
+		t.Fatal("incorrect domain should not change settings")
+	}
+	s := run("auto-https", chain, key, cert.Domain)
+	if !s.HTTPS || s.Bind != "0.0.0.0" || s.url() != "https://box.example.org:20531" || s.Hash != "keep" {
+		t.Fatal("incorrect automatic HTTPS settings")
+	}
+	if _, err := admin(file, []string{"port", "80"}); err == nil {
+		t.Fatal("must reserve HTTP challenge port")
+	}
+	before, err := os.Stat(file)
+	if err != nil {
+		t.Fatal(err)
+	}
+	run("renew", chain, key, cert.Domain)
+	after, err := os.Stat(file)
+	if err != nil || !os.SameFile(before, after) {
+		t.Fatal("unchanged certificate was rewritten")
+	}
+	next := fixture(t)
+	write(chain, next.PEM)
+	if _, err := admin(file, []string{"renew", chain, key, cert.Domain}); err == nil || string(run("serve").Cert) != cert.PEM {
+		t.Fatal("mismatched renewal should preserve original")
+	}
+	write(key, next.Key)
+	run("renew", chain, key, cert.Domain)
+	if s = run("serve"); string(s.Cert) != next.PEM || s.AutoDomain != cert.Domain || s.Port != 20531 {
+		t.Fatal("renewal did not persist")
+	}
+	if run("https", chain, key).AutoDomain != "" {
+		t.Fatal("manual import must disable renewal")
+	}
+	if _, err := admin(file, []string{"renew", chain, key, cert.Domain}); err == nil {
+		t.Fatal("stale renewal replaced manual certificate")
+	}
+	run("auto-https", chain, key, cert.Domain)
+	if s = run("local"); s.HTTPS || s.Bind != "127.0.0.1" || s.AutoDomain != "" || s.Key != nil {
+		t.Fatal("local mode did not clear HTTPS")
+	}
+}

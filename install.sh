@@ -81,7 +81,8 @@ systemctl daemon-reload
 systemctl enable --now poly
 sleep 2
 systemctl is-active --quiet poly
+/usr/local/bin/poly restore-timer
 trap - ERR
 echo '安装完成。输入 poly 打开管理菜单。'
-echo '首次使用默认仅监听本机。在电脑运行 ssh -N -L 20530:127.0.0.1:20530 root@服务器地址'
-echo '随后浏览器打开 http://127.0.0.1:20530 ，也可使用菜单配置 HTTPS 和监听地址。'
+echo '首次安装默认仅监听本机。使用 poly https panel.example.com 自动签发并开放面板 HTTPS。'
+echo '仅本机使用可在电脑运行 ssh -N -L 20530:127.0.0.1:20530 root@服务器地址'

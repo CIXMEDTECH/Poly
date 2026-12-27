@@ -1,6 +1,7 @@
 package main
 
 import (
+	"bytes"
 	"crypto/tls"
 	"embed"
 	"encoding/json"
@@ -15,6 +16,7 @@ import (
 	"os/signal"
 	"path/filepath"
 	"strconv"
+	"strings"
 	"syscall"
 	"time"
 )
@@ -23,11 +25,12 @@ import (
 var assets embed.FS
 
 type Settings struct {
-	Bind      string
-	Port      int
-	Hash      string
-	HTTPS     bool
-	Cert, Key []byte
+	Bind       string
+	Port       int
+	Hash       string
+	HTTPS      bool
+	AutoDomain string
+	Cert, Key  []byte
 }
 
 func (s Settings) url() string {
@@ -35,7 +38,11 @@ func (s Settings) url() string {
 	if s.HTTPS {
 		scheme = "https"
 	}
-	return scheme + "://" + net.JoinHostPort(s.Bind, strconv.Itoa(s.Port))
+	host := s.Bind
+	if s.AutoDomain != "" && !net.ParseIP(s.Bind).IsLoopback() {
+		host = s.AutoDomain
+	}
+	return scheme + "://" + net.JoinHostPort(host, strconv.Itoa(s.Port))
 }
 func (s Settings) verify() error {
 	ip := net.ParseIP(s.Bind)
@@ -46,6 +53,9 @@ func (s Settings) verify() error {
 		return errors.New("公开面板之前请先启用 HTTPS")
 	}
 	if s.HTTPS {
+		if s.AutoDomain != "" && s.Port == 80 {
+			return errors.New("自动签发与续期需要 TCP 80，请选择其他面板端口")
+		}
 		_, e := tls.X509KeyPair(s.Cert, s.Key)
 		return e
 	}
@@ -77,6 +87,13 @@ func admin(file string, args []string) (Settings, error) {
 		return s, s.verify()
 	case "info":
 		fmt.Println("Poly v"+version, s.url(), "管理员 admin")
+		fmt.Println("监听地址", s.Bind)
+		if s.AutoDomain != "" {
+			fmt.Println("自动续期域名", s.AutoDomain)
+		}
+		return s, nil
+	case "auto-domain":
+		fmt.Println(s.AutoDomain)
 		return s, nil
 	case "init", "reset":
 		pwd = random(12)
@@ -94,18 +111,42 @@ func admin(file string, args []string) (Settings, error) {
 		} else {
 			s.Bind = args[1]
 		}
-	case "https":
-		if len(args) != 3 {
-			return s, errors.New("https FULLCHAIN.pem KEY.pem")
+	case "https", "auto-https", "renew":
+		if (cmd == "https" && len(args) != 3) || (cmd != "https" && len(args) != 4) {
+			return s, errors.New("请提供证书链、私钥及自动签发所需的域名")
 		}
+		old := s
 		if s.Cert, err = os.ReadFile(args[1]); err != nil {
 			return s, err
 		}
 		if s.Key, err = os.ReadFile(args[2]); err != nil {
 			return s, err
 		}
+		s.AutoDomain = ""
+		if cmd != "https" {
+			domain := args[3]
+			if net.ParseIP(domain) != nil || !strings.Contains(domain, ".") || !validHost(domain) {
+				return s, errors.New("请输入完整域名")
+			}
+			cert := Certificate{Domain: domain, PEM: string(s.Cert), Key: string(s.Key)}
+			if err := cert.check(); err != nil {
+				return s, err
+			}
+			if cmd == "renew" {
+				if !old.HTTPS || old.AutoDomain != domain {
+					return s, errors.New("面板证书设置已变化，取消续期")
+				}
+				if bytes.Equal(old.Cert, s.Cert) && bytes.Equal(old.Key, s.Key) {
+					return old, nil
+				}
+			} else if net.ParseIP(s.Bind).IsLoopback() {
+				s.Bind = "0.0.0.0"
+			}
+			s.AutoDomain = domain
+		}
 		s.HTTPS = true
 	case "local":
+		s.AutoDomain = ""
 		s.HTTPS = false
 		s.Bind = "127.0.0.1"
 		s.Key = nil
