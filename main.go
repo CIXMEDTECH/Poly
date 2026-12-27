@@ -86,7 +86,7 @@ func admin(file string, args []string) (Settings, error) {
 	case "serve":
 		return s, s.verify()
 	case "info":
-		fmt.Println("Poly v"+version, s.url(), "管理员 admin")
+		fmt.Println("Poly v"+installedVersion(filepath.Dir(file)), s.url(), "管理员 admin")
 		fmt.Println("监听地址", s.Bind)
 		if s.AutoDomain != "" {
 			fmt.Println("自动续期域名", s.AutoDomain)
@@ -171,12 +171,21 @@ func admin(file string, args []string) (Settings, error) {
 	if err = os.Rename(file+".tmp", file); err != nil {
 		return s, err
 	}
-	fmt.Println("Poly v"+version, s.url(), "管理员 admin")
+	fmt.Println("Poly v"+installedVersion(filepath.Dir(file)), s.url(), "管理员 admin")
 	if pwd != "" {
 		fmt.Println("新密码", pwd)
 	}
 	return s, nil
 }
+
+// The launcher stays at the bundled version across panel upgrades.
+func installedVersion(dir string) string {
+	if s, err := readPanel(dir); err == nil && s.Active.ID != "" && stableTag.MatchString(s.Active.Version) {
+		return strings.TrimPrefix(s.Active.Version, "v")
+	}
+	return version
+}
+
 func main() {
 	syscall.Umask(0077)
 	if len(os.Args) > 1 && os.Args[1] == "version" {
@@ -188,8 +197,18 @@ func main() {
 		dir = "data"
 	}
 	dir, _ = filepath.Abs(dir)
+	if len(os.Args) > 1 && os.Args[1] == "current" {
+		fmt.Println(installedVersion(dir))
+		return
+	}
 	if e := os.MkdirAll(dir, 0700); e != nil {
 		log.Fatal(e)
+	}
+	if len(os.Args) > 1 && os.Args[1] == "supervise" {
+		if err := supervise(dir); err != nil {
+			log.Fatal(err)
+		}
+		return
 	}
 	s, e := admin(filepath.Join(dir, "admin.json"), os.Args[1:])
 	if e != nil {
@@ -207,7 +226,12 @@ func main() {
 		log.Fatal(e)
 	}
 	defer eng.close()
-	a := &app{settings: s, eng: eng, c: c}
+	a := &app{settings: s, eng: eng, c: c, done: make(chan struct{})}
+	defer close(a.done)
+	a.panel, e = readPanel(dir)
+	if e != nil {
+		log.Fatal(e)
+	}
 	root, _ := fs.Sub(assets, "web/dist")
 	mux := http.NewServeMux()
 	mux.HandleFunc("/api/", a.api)
@@ -231,6 +255,11 @@ func main() {
 	for _, k := range cores {
 		one := c
 		one.Nodes = nil
+		if k != "xray" {
+			one.Network = Network{}
+		} else {
+			one.Box = BoxNetwork{}
+		}
 		for _, n := range c.Nodes {
 			if protocols[n.Protocol] == k {
 				one.Nodes = append(one.Nodes, n)
@@ -251,6 +280,28 @@ func main() {
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
 	go func() { <-stop; srv.Close() }()
+	if os.Getenv("POLY_SUPERVISED") == "1" {
+		ready := os.NewFile(3, "readiness")
+		healthy := true
+		for _, n := range c.Nodes {
+			if n.Enabled && !eng.running[protocols[n.Protocol]].alive() {
+				healthy = false
+			}
+		}
+		if healthy {
+			_ = json.NewEncoder(ready).Encode("v" + version)
+		}
+		ready.Close()
+		if a.panel.Trial {
+			a.panel.Previous = a.panel.Active
+			a.panel.Active = a.panel.Pending
+			a.panel.Message = "面板已切换到 v" + version
+			a.panel.Trial = false
+			a.panel.Pending = packageInfo{}
+		}
+		a.restart = func() { time.Sleep(time.Second); srv.Close() }
+	}
+	go a.scheduleGeo()
 	log.Println("Poly", s.url())
 	if err := srv.Serve(l); err != nil && !errors.Is(err, http.ErrServerClosed) {
 		log.Print(err)

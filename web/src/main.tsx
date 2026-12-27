@@ -53,13 +53,16 @@ import {
   Stats,
   State,
 } from "./data";
+import Updates from "./Updates";
+import NetworkEditor from "./NetworkEditor";
+import NodeOptions from "./NodeOptions";
 import "./style.css";
 const pages = ["概览", "节点", "网络", "证书", "日志", "设置"],
   icons = [LayoutGrid, Boxes, Globe2, ShieldCheck, ScrollText, Settings];
 const subtitles = [
   "服务器状态与实时网络活动",
   "管理协议、端口与连接信息",
-  "设置节点默认地址与监听范围",
+  "管理监听、路由、出站、负载均衡与 DNS",
   "管理节点使用的 TLS 证书",
   "最近 100 条面板操作与运行事件",
   "面板信息与内核管理",
@@ -139,20 +142,22 @@ function Login({ on }: { on: (s: State) => void }) {
           {busy ? "正在验证" : "登录"} <ArrowRight />
         </button>
         <small>
-          <LockKeyhole /> 单管理员 · Poly v0.1.0
+          <LockKeyhole /> 单管理员 · Poly v0.1.1
         </small>
       </form>
     </div>
   );
 }
-function human(n?: number) {
+function human(n?: number, rate = true) {
   if (n == null) return "—";
   let i = 0;
   while (n >= 1024 && i < 3) {
     n /= 1024;
     i++;
   }
-  return n.toFixed(i ? 1 : 0) + " " + ["B", "KB", "MB", "GB"][i] + "/s";
+  return (
+    n.toFixed(i ? 1 : 0) + " " + ["B", "KB", "MB", "GB"][i] + (rate ? "/s" : "")
+  );
 }
 function Chart({ samples }: { samples: Stats[] }) {
   const tail = samples.at(-1),
@@ -279,6 +284,8 @@ function App() {
           matchMedia("(prefers-color-scheme: dark)").matches),
     ),
     [menu, open] = useState(false);
+  const [boxMode, switchCore] = useState(false);
+  const [networkTab, setNetworkTab] = useState(0);
   const [dialog, modal] = useState(""),
     [node, edit] = useState(blank),
     [cert, fill] = useState(emptyCert),
@@ -350,7 +357,15 @@ function App() {
     (n) => n.Enabled && s.Cores[core(n.Protocol)] === "运行中",
   ).length;
   const filtered = c.Nodes.filter((n) =>
-    [n.Name, protocols[n.Protocol], n.Port]
+    [
+      n.Name,
+      protocols[n.Protocol],
+      n.Port,
+      n.Security,
+      n.Transport,
+      n.SNI,
+      n.Address,
+    ]
       .join(" ")
       .toLowerCase()
       .includes(query.toLowerCase()),
@@ -386,6 +401,11 @@ function App() {
       }
     } catch (e) {
       fail((e as Error).message);
+      requestAnimationFrame(() =>
+        document
+          .querySelector('[role="alert"],.error')
+          ?.scrollIntoView({ block: "nearest" }),
+      );
     } finally {
       wait(false);
     }
@@ -396,12 +416,19 @@ function App() {
       c.Nodes.filter(
         (v) =>
           v.Enabled &&
-          ((!tls(proto) && !local(proto)) ||
-            (!tls(v.Protocol) && !local(v.Protocol)) ||
+          (["shadowsocks", "ss2022"].includes(proto) ||
+            ["shadowsocks", "ss2022"].includes(v.Protocol) ||
             udp(proto) === udp(v.Protocol)),
       ).map((v) => v.Port),
     );
-    if (!udp(proto)) blocked.add(Number(new URL(s!.Panel).port));
+    if (!udp(proto)) {
+      const panel = new URL(s!.Panel);
+      blocked.add(
+        Number(panel.port || (panel.protocol === "https:" ? 443 : 80)),
+      );
+      if (c.Network.Stats || c.Network.ProbeURL)
+        blocked.add(c.Network.MetricsPort || 39109);
+    }
     while (blocked.has(port)) port = port === 443 ? 8443 : port + 1;
     return port;
   }
@@ -513,11 +540,21 @@ function App() {
                   {core(n.Protocol)} ·{" "}
                   {n.Enabled ? s.Cores[core(n.Protocol)] : "已停用"}
                 </small>
+                {s.Report?.Stats?.Inbound?.[n.ID] && (
+                  <small>
+                    ↑ {human(s.Report.Stats.Inbound[n.ID].Uplink, false)} · ↓{" "}
+                    {human(s.Report.Stats.Inbound[n.ID].Downlink, false)}
+                  </small>
+                )}
               </div>
               <span className="tag">{protocols[n.Protocol]}</span>
               <span className="mono">
                 {n.Port} / {n.Transport.toUpperCase()}
-                {n.Cert ? " · TLS" : ""}
+                {n.Security === "reality"
+                  ? " · REALITY"
+                  : n.Cert
+                    ? " · TLS"
+                    : ""}
               </span>
               <div className="actions">
                 <button title="导出" onClick={() => output(n)}>
@@ -683,45 +720,16 @@ function App() {
           )}
           {page <= 1 && list}
           {page === 2 && (
-            <form
-              className="panel form"
+            <NetworkEditor
+              boxMode={boxMode}
+              switchCore={switchCore}
+              tab={networkTab}
+              go={setNetworkTab}
               key={c.Revision}
-              onSubmit={(e) => {
-                e.preventDefault();
-                change(
-                  "network",
-                  Object.fromEntries(new FormData(e.currentTarget)),
-                );
-              }}
-            >
-              <h3>
-                <Globe2 />
-                基础网络
-              </h3>
-              <label>
-                服务器地址
-                <input
-                  name="Address"
-                  placeholder="域名或公网 IP"
-                  defaultValue={c.Address}
-                />
-              </label>
-              <p>用于导出 Shadowsocks 节点。TLS 节点使用证书对应的域名。</p>
-              <label>
-                默认监听 IP
-                <input required name="Listen" defaultValue={c.Listen} />
-              </label>
-              <p>
-                0.0.0.0 监听全部 IPv4 接口。HTTP、SOCKS5 和 Mixed
-                固定仅限本机。修改后会重新应用受影响的节点。
-              </p>
-              <footer>
-                <button disabled={busy} className="primary">
-                  <Check />
-                  保存网络设置
-                </button>
-              </footer>
-            </form>
+              state={s}
+              busy={busy}
+              save={(body) => change("network", body)}
+            />
           )}
           {page === 3 && (
             <section className="panel">
@@ -789,34 +797,41 @@ function App() {
             </section>
           )}
           {page === 5 && (
-            <div className="pair">
-              <section className="panel">
-                <h3>
-                  <Monitor />
-                  服务器信息
-                </h3>
-                {Object.entries({
-                  主机名: m.Host,
-                  运行环境: m.OS,
-                  面板版本: "v" + s.Version,
-                  监听地址: s.Panel,
-                }).map(([k, v]) => (
-                  <div key={k} className="row">
-                    {k}
-                    <b>{v}</b>
-                  </div>
-                ))}
-                <p className="hint">
-                  <Terminal />
-                  在服务器输入 poly 可重置密码、修改端口或配置 HTTPS。
-                </p>
-                <button disabled={busy} onClick={() => change("retry")}>
-                  <RefreshCw />
-                  重新检查并启动异常内核
-                </button>
-              </section>
-              <Kernels state={s} />
-            </div>
+            <>
+              {" "}
+              <div className="pair">
+                <section className="panel">
+                  <h3>
+                    <Monitor />
+                    服务器信息
+                  </h3>
+                  {Object.entries({
+                    主机名: m.Host,
+                    运行环境: m.OS,
+                    面板版本: "v" + s.Version,
+                    监听地址: s.Panel,
+                  }).map(([k, v]) => (
+                    <div key={k} className="row">
+                      {k}
+                      <b>{v}</b>
+                    </div>
+                  ))}
+                  <p className="hint">
+                    <Terminal />
+                    在服务器输入 poly 可重置密码、修改端口或配置 HTTPS。
+                  </p>
+                  <button disabled={busy} onClick={() => change("retry")}>
+                    <RefreshCw />
+                    重新检查并启动异常内核
+                  </button>
+                </section>
+                <Kernels state={s} />
+              </div>
+              <Updates
+                data={s.Maintenance}
+                refresh={async () => update(await api("state"))}
+              />
+            </>
           )}
         </div>
       </main>
@@ -839,7 +854,16 @@ function App() {
           <form
             onSubmit={(e) => {
               e.preventDefault();
-              change("save", { Node: node, ID: node.ID }, true);
+              change(
+                "save",
+                {
+                  Node: node,
+                  ID: node.ID,
+                  Rotate: node.Rotate,
+                  ClearObfs: node.ClearObfs,
+                },
+                true,
+              );
             }}
           >
             <h2>{node.ID ? "编辑" : "新建"}节点</h2>
@@ -853,7 +877,12 @@ function App() {
                   className={key === p ? "picked" : ""}
                   onClick={() => {
                     if (key !== p)
-                      patch({
+                      edit({
+                        ...blank,
+                        ID: node.ID,
+                        Name: node.Name,
+                        Address: key === "naive" ? "" : node.Address,
+                        Listen: node.Listen,
                         Protocol: key,
                         Port:
                           !node.ID && node.Port === suggestedPort(p)
@@ -892,78 +921,7 @@ function App() {
                 />
               </label>
             </div>
-            {tls(p) ? (
-              <>
-                <label>
-                  TLS 证书
-                  <select
-                    value={node.Cert}
-                    onChange={(e) => patch({ Cert: e.target.value })}
-                  >
-                    <option value="">暂不选择</option>
-                    {c.Certs.map((t) => (
-                      <option key={t.ID} value={t.ID}>
-                        {t.Domain} · {new Date(t.Expires).toLocaleDateString()}
-                      </option>
-                    ))}
-                  </select>
-                </label>
-                {!node.Cert && (
-                  <p className="hint">
-                    启用前需在「证书」导入 PEM 文件。现在可以先保存为停用节点。
-                  </p>
-                )}
-              </>
-            ) : (
-              <p className="hint">
-                {local(p)
-                  ? "仅监听 127.0.0.1，用户名为 poly。"
-                  : (p === "ss2022"
-                      ? "2022-blake3-aes-128-gcm"
-                      : "aes-128-gcm") +
-                    " · " +
-                    (c.Address || "请先在网络页面填写服务器地址")}
-              </p>
-            )}
-            <details>
-              <summary>高级设置</summary>
-              {core(p) === "xray" && (
-                <label>
-                  传输方式
-                  <select
-                    value={node.Transport}
-                    onChange={(e) => patch({ Transport: e.target.value })}
-                  >
-                    <option value="tcp">TCP</option>
-                    <option value="ws">WebSocket</option>
-                  </select>
-                </label>
-              )}
-              {node.Transport === "ws" && (
-                <label>
-                  路径
-                  <input
-                    value={node.Path}
-                    onChange={(e) => patch({ Path: e.target.value })}
-                  />
-                </label>
-              )}
-              <label>
-                {["vless", "vmess"].includes(p) ? "UUID" : "密码或密钥"}
-                <input
-                  type="password"
-                  autoComplete="new-password"
-                  placeholder={
-                    node.ID &&
-                    c.Nodes.find((n) => n.ID === node.ID)?.Protocol === p
-                      ? "留空保持不变"
-                      : "留空自动生成"
-                  }
-                  value={node.Secret}
-                  onChange={(e) => patch({ Secret: e.target.value })}
-                />
-              </label>
-            </details>
+            <NodeOptions node={node} config={c} patch={patch} />
             <label className="check">
               <input
                 type="checkbox"

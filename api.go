@@ -15,6 +15,11 @@ import (
 )
 
 type app struct {
+	job             job
+	panel           panelState
+	restart         func()
+	done            chan struct{}
+	probing         bool
 	mu              sync.Mutex
 	eng             *engine
 	settings        Settings
@@ -26,6 +31,10 @@ type app struct {
 	stats           metrics
 }
 type request struct {
+	Box                                             *BoxNetwork
+	Update                                          updateRequest
+	Network                                         *Network
+	Rotate, ClearObfs                               bool
 	Username, Password, Action, ID, Address, Listen string
 	Revision                                        int
 	Node                                            Node
@@ -49,6 +58,21 @@ func (a *app) view() M {
 	}
 	for i := range c.Nodes {
 		c.Nodes[i].Secret = ""
+		c.Nodes[i].PrivateKey = ""
+		c.Nodes[i].HasObfs = c.Nodes[i].Obfs != ""
+		c.Nodes[i].Obfs = ""
+	}
+	c.Box.Outbounds = slices.Clone(c.Box.Outbounds)
+	for i := range c.Box.Outbounds {
+		c.Box.Outbounds[i].Password = ""
+	}
+	c.Network.Outbounds = slices.Clone(c.Network.Outbounds)
+	for i := range c.Network.Outbounds {
+		c.Network.Outbounds[i].Password = ""
+	}
+	var report *networkReport
+	if c.Network.monitored() && a.eng.running["xray"].alive() {
+		report = c.Network.report()
 	}
 	status := M{}
 	for _, k := range cores {
@@ -63,9 +87,27 @@ func (a *app) view() M {
 		}
 		status[k] = state
 	}
-	return M{"Config": c, "Cores": status, "Version": version, "Events": a.events, "Panel": a.settings.url(), "Stats": a.stats.sample()}
+	return M{"Maintenance": a.maintenanceView(), "Report": report, "Config": c, "Cores": status, "Version": version, "Events": a.events, "Panel": a.settings.url(), "Stats": a.stats.sample()}
+}
+func mergeOutbounds(next, previous []Outbound) []Outbound {
+	next = slices.Clone(next)
+	for i, o := range next {
+		if o.Password != "" {
+			continue
+		}
+		for _, old := range previous {
+			if old.Tag == o.Tag && old.Protocol == o.Protocol && old.Username == o.Username && old.Address == o.Address && old.Port == o.Port {
+				next[i].Password = old.Password
+				break
+			}
+		}
+	}
+	return next
 }
 func (a *app) change(q request) error {
+	if a.job.Busy {
+		return errors.New("正在维护，请稍后再保存配置")
+	}
 	if q.Revision != a.c.Revision {
 		return errors.New("配置已更新，请刷新后重试")
 	}
@@ -77,6 +119,13 @@ func (a *app) change(q request) error {
 	switch q.Action {
 	case "save":
 		n := q.Node
+		n.HasObfs = false
+		if q.Rotate {
+			n.PrivateKey = ""
+		}
+		if q.ClearObfs {
+			n.Obfs = ""
+		}
 		if q.ID == "" {
 			n.ID = uuid.NewString()
 			c.Nodes = append(c.Nodes, n)
@@ -87,7 +136,15 @@ func (a *app) change(q request) error {
 			}
 			o := c.Nodes[idx]
 			n.ID = o.ID
-			if n.Protocol == o.Protocol && n.Secret == "" {
+			if n.Protocol == o.Protocol {
+				if n.PrivateKey == "" && !q.Rotate && (n.Security == "reality" && o.Security == "reality" || n.Protocol == "wireguard") {
+					n.PrivateKey = o.PrivateKey
+				}
+				if n.Obfs == "" && !q.ClearObfs {
+					n.Obfs = o.Obfs
+				}
+			}
+			if n.Protocol == o.Protocol && n.Secret == "" && !(n.Protocol == "ss2022" && n.Method != "" && n.Method != o.Method) {
 				n.Secret = o.Secret
 			}
 			c.Nodes[idx] = n
@@ -105,6 +162,16 @@ func (a *app) change(q request) error {
 			msg = "已删除节点"
 		}
 	case "network":
+		if q.Box != nil {
+			b := *q.Box
+			b.Outbounds = mergeOutbounds(b.Outbounds, c.Box.Outbounds)
+			c.Box = b
+		}
+		if q.Network != nil {
+			w := *q.Network
+			w.Outbounds = mergeOutbounds(w.Outbounds, c.Network.Outbounds)
+			c.Network = w
+		}
 		c.Address = strings.TrimSpace(q.Address)
 		c.Listen = strings.TrimSpace(q.Listen)
 		msg = "已更新网络设置"
@@ -141,6 +208,18 @@ func (a *app) change(q request) error {
 	c.Revision++
 	if err := c.validate(a.settings.Port); err != nil {
 		return err
+	}
+	if err := a.eng.checkGeo(c); err != nil {
+		return err
+	}
+	if q.Action == "network" {
+		for _, k := range cores {
+			if a.eng.installed(k) && render(c, k) == nil {
+				if err := a.eng.checkTemplate(k, c); err != nil {
+					return err
+				}
+			}
+		}
 	}
 	if err := a.eng.apply(a.c, c); err != nil {
 		return err
@@ -204,6 +283,23 @@ func (a *app) api(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
+	case "/api/versions":
+		a.mu.Unlock()
+		list, err := versions(r.Context(), q.Update.Target)
+		a.mu.Lock()
+		if err != nil {
+			fail(400, err.Error())
+			return
+		}
+		out.Encode(list)
+		return
+	case "/api/update":
+		if err := a.startUpdate(q.Update); err != nil {
+			fail(400, err.Error())
+			return
+		}
+		out.Encode(a.maintenanceView())
+		return
 	case "/api/logout":
 		a.token = ""
 		cookie("", -1)
@@ -214,12 +310,33 @@ func (a *app) api(w http.ResponseWriter, r *http.Request) {
 			fail(400, err.Error())
 			return
 		}
+	case "/api/probe":
+		if a.job.Busy || a.probing || q.Revision != a.c.Revision {
+			fail(409, "正在测试或配置已变化，请稍后刷新")
+			return
+		}
+		a.probing = true
+		network := a.c.Network
+		a.mu.Unlock()
+		result, err := a.eng.testOutbound(r.Context(), network, q.ID)
+		a.mu.Lock()
+		a.probing = false
+		if err != nil {
+			fail(400, err.Error())
+			return
+		}
+		out.Encode(result)
+		return
 	case "/api/export":
 		for _, n := range a.c.Nodes {
 			if n.ID == q.ID {
-				if n.endpoint(a.c) == "" || needsCert(n.Protocol) && n.Cert == "" {
+				if n.endpoint(a.c) == "" || n.needsCert() && n.Cert == "" {
 					fail(400, "请先配置服务器地址或证书")
 					return
+				}
+				n.PrivateKey = ""
+				if t := a.c.certificate(n.Cert); t != nil && n.SNI == "" {
+					n.SNI = t.Domain
 				}
 				out.Encode(M{"Node": n, "Host": n.endpoint(a.c)})
 				return

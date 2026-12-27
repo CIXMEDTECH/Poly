@@ -847,3 +847,265 @@ summary {
     animation: none !important;
   }
 }
+dialog:has(.protocols) {
+  width: min(660px, 96%);
+}
+dialog .fields {
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+}
+dialog .protocols {
+  grid-template-columns: repeat(auto-fit, minmax(105px, 1fr));
+}
+.subbox,
+.netpanel details,
+.netitem {
+  border: 1px solid var(--line);
+  border-radius: 12px;
+  margin: 15px 0;
+  padding: 16px;
+}
+.subbox {
+  background: var(--surface);
+}
+.netpanel {
+  min-width: 0;
+}
+.netpanel summary {
+  font-weight: 600;
+  font-size: 14px;
+  color: var(--ink);
+}
+.netpanel pre {
+  overflow: auto;
+  max-height: 410px;
+  background: var(--surface);
+  padding: 15px;
+}
+.netpanel textarea {
+  min-height: 88px;
+}
+.nettabs,
+.netline,
+.netstats {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+}
+.nettabs {
+  overflow-x: auto;
+  border-bottom: 1px solid var(--line);
+  margin-bottom: 20px;
+  gap: 6px;
+}
+.nettabs button,
+.nettitle {
+  border: 0;
+  background: transparent;
+  color: var(--text);
+  box-shadow: none;
+}
+.nettabs button {
+  border-bottom: 3px solid transparent;
+  border-radius: 0;
+  padding: 14px 12px;
+}
+.nettabs button[aria-pressed="true"] {
+  color: var(--accent);
+  border-bottom-color: var(--accent);
+  background: var(--soft);
+}
+.netgrid {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  column-gap: 20px;
+}
+.netgrid label {
+  min-width: 0;
+}
+.netitem {
+  padding: 10px 14px;
+}
+.netitem:has([aria-expanded="true"]) {
+  border-color: var(--accent);
+  padding-bottom: 18px;
+}
+.nettitle {
+  flex: 1;
+  min-width: 0;
+  flex-wrap: wrap;
+  justify-content: flex-start;
+  white-space: normal;
+  text-align: left;
+  overflow-wrap: anywhere;
+  padding: 8px 0;
+  gap: 16px;
+}
+.nettitle b {
+  color: var(--ink);
+}
+.nettitle .tag {
+  display: inline-flex;
+}
+.netline .netstats {
+  margin-left: auto;
+  flex-wrap: wrap;
+  font-size: 12px;
+  color: var(--muted);
+}
+.netstats b {
+  color: var(--mint);
+}
+.seq {
+  background: var(--surface);
+  border-radius: 7px;
+  padding: 3px 9px;
+}
+.addnet {
+  margin: 18px 0;
+  color: var(--accent);
+  background: var(--soft);
+  border-color: transparent;
+}
+.builtin {
+  padding: 16px 8px;
+  border-bottom: 1px solid var(--line);
+}
+.netpanel footer {
+  position: sticky;
+  bottom: 0;
+  background: var(--card);
+  padding: 14px 0;
+}
+.netpanel .actions button {
+  display: flex;
+}
+@media (max-width: 680px) {
+  .netgrid,
+  dialog .fields {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .netline {
+    align-items: flex-start;
+    flex-wrap: wrap;
+  }
+  .nettitle {
+    flex-basis: 100%;
+    gap: 9px;
+  }
+  .netline .actions {
+    margin-left: auto;
+  }
+  .nettabs {
+    flex-wrap: wrap;
+  }
+  .nettabs button {
+    font-size: 12px;
+    padding: 8px;
+  }
+  .netpanel details {
+    padding: 12px;
+  }
+  .netline .netstats {
+    width: 100%;
+  }
+}
+.netline button.zap {
+  color: var(--mint);
+  background: var(--green);
+  padding: 8px;
+  border: 0;
+  border-radius: 50%;
+}
+.coreswitch,
+.releases,
+.geoactions,
+.geohead,
+.geoactions label {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+.coreswitch {
+  background: var(--surface);
+  border: 1px solid var(--line);
+  gap: 3px;
+  padding: 4px;
+  width: fit-content;
+  border-radius: 12px;
+  margin-bottom: 12px;
+}
+.coreswitch button,
+.releases button {
+  background: transparent;
+  border: 1px solid transparent;
+  box-shadow: none;
+  padding: 7px 19px;
+  color: var(--text);
+}
+.coreswitch button[aria-pressed="true"],
+.releases button[aria-pressed="true"] {
+  color: var(--accent);
+  border-color: var(--line);
+  background: var(--card);
+}
+.updates {
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.package {
+  padding: 18px 0;
+  border-top: 1px solid var(--line);
+  display: grid;
+  align-items: center;
+  grid-template-columns: minmax(120px, 1fr) auto minmax(130px, 190px) auto auto;
+  gap: 12px;
+}
+.package small {
+  margin-top: 4px;
+}
+.package .fullrow,
+.releases {
+  grid-column: 1/-1;
+}
+.releases {
+  gap: 6px;
+  padding: 9px;
+  border-radius: 10px;
+  background: var(--surface);
+}
+.releases button {
+  padding: 5px 10px;
+  font-size: 12px;
+}
+.geohead {
+  padding-top: 22px;
+  border-top: 1px solid var(--line);
+}
+.geohead h3 {
+  margin: 0;
+}
+.geoactions {
+  gap: 18px;
+  margin-top: 20px;
+}
+.geoactions label,
+.geoactions input {
+  margin: 0;
+}
+.geoactions input[type="number"] {
+  width: 82px;
+}
+@media (max-width: 1120px) {
+  .package {
+    grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  }
+  .package button {
+    font-size: 13px;
+    padding: 8px 5px;
+  }
+  .geoactions {
+    gap: 12px;
+  }
+}

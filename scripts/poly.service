@@ -12,7 +12,7 @@ StateDirectoryMode=0700
 WorkingDirectory=/var/lib/poly
 Environment=POLY_DATA=/var/lib/poly
 Environment=POLY_BIN=/usr/local/lib/poly
-ExecStart=/usr/local/lib/poly/poly-server serve
+ExecStart=/usr/local/lib/poly/poly-server supervise
 Restart=on-failure
 RestartSec=4
 KillMode=mixed

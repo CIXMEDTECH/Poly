@@ -145,7 +145,7 @@ menu() {
     status=$(systemctl is-active poly || true)
     color=$red
     if [[ $status == active ]]; then color=$green; fi
-    printf '\n  %sPoly  v%s%s    %s%s%s\n' "$cyan" "$(server version)" "$reset" "$color" "$status" "$reset"
+    printf '\n  %sPoly  v%s%s    %s%s%s\n' "$cyan" "$(server current)" "$reset" "$color" "$status" "$reset"
     printf '  %s────────────────────────────────────%s\n' "$cyan" "$reset"
     printf '  %s 1%s  面板信息        %s 2%s  重置密码\n' "$cyan" "$reset" "$cyan" "$reset"
     printf '  %s 3%s  修改端口        %s 4%s  配置 HTTPS\n' "$cyan" "$reset" "$cyan" "$reset"
@@ -182,7 +182,8 @@ menu() {
 }
 case "${1:-menu}" in
  menu) menu;;
- info|version) server "$1";;
+ info) server info;;
+ version) server current;;
  port|bind) lock; configure "$1" "${2:?请提供新值}";;
  https)
    lock

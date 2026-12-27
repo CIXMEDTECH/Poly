@@ -47,6 +47,8 @@ func (p *process) stop() {
 }
 
 type engine struct {
+	managed  maintenance
+	bundled  map[string]string
 	dir, bin string
 	db       *sql.DB
 	running  map[string]*process
@@ -67,12 +69,40 @@ func openEngine(dir, bin string) (*engine, Config, error) {
 	e = db.QueryRow("SELECT body FROM config WHERE id=1").Scan(&raw)
 	if e == nil {
 		e = json.Unmarshal(raw, &c)
+		// Backfill fields absent from v0.1.0 before comparing native configs.
+		if e == nil {
+			for i := range c.Nodes {
+				_ = c.Nodes[i].options()
+			}
+		}
 	} else if e == sql.ErrNoRows {
 		e = nil
 	}
-	return &engine{dir, bin, db, map[string]*process{}}, c, e
+	if e != nil {
+		db.Close()
+		return nil, c, e
+	}
+	bin, e = filepath.Abs(bin)
+	if e != nil {
+		db.Close()
+		return nil, c, e
+	}
+	eng := &engine{dir: dir, bin: bin, db: db, running: map[string]*process{}, bundled: map[string]string{}}
+	if e = eng.loadManaged(); e != nil {
+		db.Close()
+		return nil, c, e
+	}
+	for _, k := range cores {
+		eng.bundled[k] = programVersion(filepath.Join(bin, k))
+	}
+	return eng, c, nil
 }
-func (e *engine) path(k string) string { return filepath.Join(e.bin, k) }
+func (e *engine) path(k string) string {
+	if p := e.managed.Active[k]; p.ID != "" {
+		return filepath.Join(p.folder(e.dir), k)
+	}
+	return filepath.Join(e.bin, k)
+}
 func (e *engine) installed(k string) bool {
 	s, err := os.Stat(e.path(k))
 	return err == nil && s.Mode().IsRegular() && s.Mode()&0111 != 0
@@ -89,10 +119,9 @@ func render(c Config, k string) []byte {
 	}
 	cfg := M{"inbounds": ins}
 	if k == "xray" {
-		cfg["outbounds"] = []M{{"protocol": "freedom", "settings": M{}}}
-		cfg["log"] = M{"loglevel": "warning"}
+		c.Network.apply(cfg)
 	} else {
-		cfg["log"] = M{"level": "warn"}
+		c.Box.apply(cfg)
 	}
 	b, _ := json.Marshal(cfg)
 	return b
@@ -120,7 +149,9 @@ func (e *engine) check(k string, body []byte) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
 	defer cancel()
-	if exec.CommandContext(ctx, e.path(k), args...).Run() != nil {
+	cmd := exec.CommandContext(ctx, e.path(k), args...)
+	e.prepare(cmd)
+	if cmd.Run() != nil {
 		return fmt.Errorf("%s 未通过配置校验，请检查内核版本、协议和证书", k)
 	}
 	return nil
@@ -139,6 +170,11 @@ func (e *engine) launch(k string, c Config) error {
 		args = []string{"run", "-config", file}
 	}
 	cmd := exec.Command(e.path(k), args...)
+	e.prepare(cmd)
+	if k == "xray" {
+		cmd.Stdout = os.Stdout
+		cmd.Stderr = os.Stderr
+	}
 	if err := cmd.Start(); err != nil {
 		return err
 	}

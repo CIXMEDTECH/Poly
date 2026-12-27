@@ -10,7 +10,7 @@ case "$(uname -m)" in
  *) die '暂不支持此架构';;
 esac
 tag=${1:-latest}
-[[ $tag == latest || $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die '版本号示例 v0.1.0'
+[[ $tag == latest || $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die '版本号示例 v0.1.1'
 if ! command -v python3 >/dev/null || ! command -v runuser >/dev/null || ! command -v curl >/dev/null; then
  command -v apt-get >/dev/null || die '请先安装 python3、curl、util-linux'
  apt-get update && apt-get install -y python3 curl ca-certificates util-linux
