@@ -115,7 +115,7 @@ func versions(ctx context.Context, k string) ([]string, error) {
 		}
 	}
 	if len(tags) == 0 {
-		return nil, errors.New("暂无带校验摘要的可用稳定版，可手动指定版本")
+		return nil, errors.New("暂无带校验摘要的可用稳定版，请稍后重试")
 	}
 	return tags, nil
 }

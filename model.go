@@ -15,14 +15,16 @@ import (
 	"time"
 )
 
-const version = "0.1.1"
+const version = "0.1.2"
 
 type M = map[string]any
 type Node struct {
-	ID, Name, Protocol, Secret, Cert string
-	Port                             int
-	Enabled                          bool
-	Address, Listen                  string
+	PortEnd, DestinationPort, DestinationEnd int
+	Destination                              string
+	ID, Name, Protocol, Secret, Cert         string
+	Port                                     int
+	Enabled                                  bool
+	Address, Listen                          string
 
 	Transport, Path, Host, Mode                               string
 	Security, SNI, ALPN, TLSMin, TLSMax                       string
@@ -35,10 +37,13 @@ type Node struct {
 	HasObfs                                              bool
 }
 type Certificate struct {
+	Managed, Auto, Panel bool
 	ID, Domain, PEM, Key string
 	Expires              time.Time
 }
 type Config struct {
+	Assignment      map[string]string
+	Policy          *Policy
 	Box             BoxNetwork
 	Network         Network
 	Revision        int
@@ -48,7 +53,7 @@ type Config struct {
 }
 
 var cores = []string{"xray", "sing-box"}
-var protocols = map[string]string{
+var protocols = map[string]string{"tunnel": "xray",
 	"wireguard": "xray", "naive": "sing-box", "hysteria": "sing-box", "vless": "xray", "vmess": "xray", "trojan": "xray",
 	"shadowsocks": "sing-box", "ss2022": "sing-box", "hysteria2": "sing-box", "tuic": "sing-box", "anytls": "sing-box",
 	"socks": "sing-box", "http": "sing-box", "mixed": "sing-box",
@@ -63,7 +68,7 @@ func random(n int) string {
 }
 func local(p string) bool { return p == "socks" || p == "http" || p == "mixed" }
 func (n Node) needsCert() bool {
-	return !local(n.Protocol) && n.Protocol != "wireguard" && n.Protocol != "shadowsocks" && n.Protocol != "ss2022" && n.Security != "reality" && n.Security != "none"
+	return n.Protocol != "tunnel" && !local(n.Protocol) && n.Protocol != "wireguard" && n.Protocol != "shadowsocks" && n.Protocol != "ss2022" && n.Security != "reality" && n.Security != "none"
 }
 func udpOnly(p string) bool {
 	return p == "wireguard" || p == "hysteria" || p == "tuic" || p == "hysteria2"
@@ -71,6 +76,9 @@ func udpOnly(p string) bool {
 func (n Node) networks() []string {
 	if udpOnly(n.Protocol) {
 		return []string{"udp"}
+	}
+	if n.Protocol == "tunnel" {
+		return parts(n.Transport)
 	}
 	switch n.Protocol {
 	case "shadowsocks", "ss2022":
@@ -118,7 +126,11 @@ func (c *Certificate) check() error {
 		return errors.New("证书或私钥无效，请核对 PEM 格式和配对关系")
 	}
 	leaf := pair.Leaf
-	if !validHost(c.Domain) || leaf.VerifyHostname(c.Domain) != nil {
+	domain := c.Domain
+	if c.Managed && strings.HasPrefix(domain, "*.") {
+		domain = "poly." + domain[2:]
+	}
+	if !validHost(domain) || leaf.VerifyHostname(domain) != nil {
 		return errors.New("证书不包含填写的域名或 IP")
 	}
 	if time.Now().Before(leaf.NotBefore) || !time.Now().Before(leaf.NotAfter) {
@@ -141,6 +153,9 @@ func (n *Node) normalize() error {
 	}
 	if n.Port < 1 || n.Port > 65535 {
 		return errors.New("端口应为 1–65535")
+	}
+	if p == "tunnel" {
+		return n.tunnelOptions()
 	}
 	if err := n.options(); err != nil {
 		return err
@@ -185,6 +200,9 @@ func (c Config) validate(panelPort int) error {
 	if c.Address != "" && !validHost(c.Address) {
 		return errors.New("地址请填写域名或 IP，不带协议及端口")
 	}
+	if err := c.compatibility(); err != nil {
+		return err
+	}
 	if err := c.Box.validate(c); err != nil {
 		return err
 	}
@@ -192,6 +210,9 @@ func (c Config) validate(panelPort int) error {
 		return err
 	}
 	used := map[string]string{fmt.Sprintf("tcp/%d", panelPort): "Poly"}
+	if c.Network.monitored() {
+		used[fmt.Sprintf("tcp/%d", c.Network.port())] = "Xray 统计"
+	}
 	for i := range c.Nodes {
 		n := &c.Nodes[i]
 		if e := n.normalize(); e != nil {
@@ -201,6 +222,9 @@ func (c Config) validate(panelPort int) error {
 			cert := c.certificate(n.Cert)
 			if cert == nil {
 				return errors.New("证书仍被节点引用")
+			}
+			if n.SNI == "" && strings.HasPrefix(cert.Domain, "*.") {
+				return errors.New("通配符证书请填写实际子域名作为 SNI")
 			}
 			if n.SNI != "" {
 				pair, err := tls.X509KeyPair([]byte(cert.PEM), []byte(cert.Key))
@@ -215,23 +239,23 @@ func (c Config) validate(panelPort int) error {
 		if n.needsCert() {
 			cert := c.certificate(n.Cert)
 			if cert == nil {
-				return fmt.Errorf("%s 需要 TLS 证书，可先保存为停用", n.Name)
+				return fmt.Errorf("%s 需要 TLS 证书，请选择或导入证书", n.Name)
 			}
 			if e := cert.check(); e != nil {
 				return e
 			}
-		} else if n.endpoint(c) == "" && !local(n.Protocol) {
-			return errors.New("请先在网络页面设置服务器地址")
 		}
-		for _, network := range n.networks() {
-			k := fmt.Sprintf("%s/%d", network, n.Port)
-			if old := used[k]; old != "" {
-				return fmt.Errorf("%s 已由 %s 使用", k, old)
+		for _, n := range n.listeners() {
+			for _, network := range n.networks() {
+				k := fmt.Sprintf("%s/%d", network, n.Port)
+				if old := used[k]; old != "" {
+					return fmt.Errorf("%s 已由 %s 使用", k, old)
+				}
+				used[k] = n.Name
 			}
-			used[k] = n.Name
 		}
 	}
-	return nil
+	return c.checkLoops()
 }
 func (n Node) endpoint(c Config) string {
 	if local(n.Protocol) {
@@ -248,12 +272,17 @@ func (n Node) endpoint(c Config) string {
 func (n Node) inbound(c Config) M {
 	p := n.Protocol
 	cert := c.certificate(n.Cert)
-	if protocols[p] == "xray" {
+	if p == "tunnel" {
+		return n.tunnelInbound(c)
+	}
+	if c.core(p) == "xray" {
 		return n.xray(c)
 	}
 	in := M{"tag": n.ID, "listen": n.listen(c), "listen_port": n.Port, "type": p}
 	user := M{"password": n.Secret}
 	switch p {
+	case "vless", "vmess", "trojan":
+		n.boxStream(in)
 	case "ss2022", "shadowsocks":
 		in["type"] = "shadowsocks"
 		in["method"] = n.Method

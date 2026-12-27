@@ -72,7 +72,9 @@ func openEngine(dir, bin string) (*engine, Config, error) {
 		// Backfill fields absent from v0.1.0 before comparing native configs.
 		if e == nil {
 			for i := range c.Nodes {
-				_ = c.Nodes[i].options()
+				if c.Nodes[i].Protocol != "tunnel" {
+					_ = c.Nodes[i].options()
+				}
 			}
 		}
 	} else if e == sql.ErrNoRows {
@@ -110,8 +112,10 @@ func (e *engine) installed(k string) bool {
 func render(c Config, k string) []byte {
 	var ins []M
 	for _, n := range c.Nodes {
-		if n.Enabled && protocols[n.Protocol] == k {
-			ins = append(ins, n.inbound(c))
+		if n.Enabled && c.core(n.Protocol) == k {
+			for _, item := range n.listeners() {
+				ins = append(ins, item.inbound(c))
+			}
 		}
 	}
 	if len(ins) == 0 {
@@ -123,6 +127,7 @@ func render(c Config, k string) []byte {
 	} else {
 		c.Box.apply(cfg)
 	}
+	c.expandTags(cfg, k)
 	b, _ := json.Marshal(cfg)
 	return b
 }
@@ -204,28 +209,30 @@ func probe(c Config, active map[string]*process, old Config) error {
 		if !n.Enabled {
 			continue
 		}
-		for _, proto := range n.networks() {
-			owned := slices.ContainsFunc(old.Nodes, func(o Node) bool {
-				return o.Enabled && active[protocols[o.Protocol]].alive() && o.Port == n.Port && slices.Contains(o.networks(), proto)
-			})
-			if owned {
-				continue
-			}
-			addr := net.JoinHostPort(n.listen(c), strconv.Itoa(n.Port))
-			if proto == "tcp" {
-				l, err := net.Listen(proto, addr)
-				if err == nil {
-					l.Close()
+		for _, n := range n.listeners() {
+			for _, proto := range n.networks() {
+				owned := slices.ContainsFunc(old.Nodes, func(o Node) bool {
+					return o.Enabled && active[old.core(o.Protocol)].alive() && o.Port <= n.Port && n.Port <= o.lastPort() && o.listen(old) == n.listen(c) && slices.Contains(o.networks(), proto)
+				})
+				if owned {
 					continue
 				}
-			} else {
-				l, err := net.ListenPacket(proto, addr)
-				if err == nil {
-					l.Close()
-					continue
+				addr := net.JoinHostPort(n.listen(c), strconv.Itoa(n.Port))
+				if proto == "tcp" {
+					l, err := net.Listen(proto, addr)
+					if err == nil {
+						l.Close()
+						continue
+					}
+				} else {
+					l, err := net.ListenPacket(proto, addr)
+					if err == nil {
+						l.Close()
+						continue
+					}
 				}
+				return fmt.Errorf("%s %s 无法监听，请检查地址、权限或端口占用", proto, addr)
 			}
-			return fmt.Errorf("%s %s 无法监听，请检查地址、权限或端口占用", proto, addr)
 		}
 	}
 	return nil
@@ -266,7 +273,7 @@ func (e *engine) apply(old, c Config) error {
 			return rollback(err)
 		}
 	}
-	raw, err := json.Marshal(c)
+	raw, err := encodeConfig(c)
 	if err == nil {
 		_, err = e.db.Exec("INSERT OR REPLACE INTO config VALUES (1,?)", raw)
 	}

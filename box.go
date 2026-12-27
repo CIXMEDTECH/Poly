@@ -78,11 +78,13 @@ func (b BoxNetwork) validate(c Config) error {
 	}
 	tags["blocked"] = true
 	for i, r := range b.Rules {
-		if !tags[r.Target] || !validIPs(r.IP) || !validIPs(r.Source) || !validPorts(r.Port) || !validPorts(r.SourcePort) || !oneOf(r.Network, "", "tcp", "udp") {
+		if !tags[r.Target] || !validIPs(r.IP) || !validIPs(r.Source) || !validPorts(r.Port) || !validPorts(r.SourcePort) || !oneOf(r.Network, "", "tcp", "udp", "tcp,udp") {
 			return fmt.Errorf("sing-box 规则 %d 目标、端口、IP 或网络无效", i+1)
 		}
-		if r.Inbound != "" && !slices.ContainsFunc(c.Nodes, func(n Node) bool { return n.ID == r.Inbound && protocols[n.Protocol] == "sing-box" }) {
-			return fmt.Errorf("sing-box 规则 %d 的入站已失效", i+1)
+		for _, id := range parts(r.Inbound) {
+			if !c.hasInbound(id, "sing-box") {
+				return fmt.Errorf("sing-box 规则 %d 的入站已失效", i+1)
+			}
 		}
 		for _, name := range parts(r.Sets) {
 			if !setPattern.MatchString(name) {

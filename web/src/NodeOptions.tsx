@@ -1,21 +1,53 @@
-import { core, local, tls, Node, State } from "./data";
+import { useState, useRef, useEffect } from "react";
+import { api, stream, local, tls, Node, State } from "./data";
 export default function NodeOptions({
   node: n,
   patch,
   config: c,
+  autoAddress,
 }: {
   node: Node;
+  autoAddress: string;
   patch: (v: Partial<Node>) => void;
   config: State["Config"];
 }) {
   const p = n.Protocol,
     wg = p === "wireguard",
-    x = core(p) === "xray" && !wg,
+    x = stream(p),
+    box = c.Assignment[p] === "sing-box",
     sec = x ? n.Security || "tls" : "tls",
     reality = sec === "reality",
     transport = n.Transport,
     needs = tls(p) && sec === "tls";
   const keep = c.Nodes.find((v) => v.ID === n.ID && v.Protocol === p);
+  const [pending, setPending] = useState(""),
+    [issue, fail] = useState(""),
+    [visible, reveal] = useState<Record<string, boolean>>({});
+  const active = useRef(true);
+  useEffect(() => {
+    active.current = true;
+    return () => {
+      active.current = false;
+    };
+  }, []);
+  async function generate(key: keyof Node) {
+    fail("");
+    setPending(key);
+    try {
+      const values = await api("generate", {
+        Action: key,
+        Node: { Protocol: p, Method: n.Method },
+      });
+      if (active.current) {
+        patch(values);
+        reveal((v) => ({ ...v, [key]: true }));
+      }
+    } catch (e) {
+      fail((e as Error).message);
+    } finally {
+      setPending("");
+    }
+  }
   const field = (
     key: keyof Node,
     title: string,
@@ -23,20 +55,48 @@ export default function NodeOptions({
     type = "text",
     required = false,
   ) => (
-    <label>
-      {title}
-      <input
-        type={type}
-        required={required}
-        autoComplete={type === "password" ? "new-password" : "off"}
-        min={type === "number" ? 0 : undefined}
-        value={String(n[key] || "")}
-        placeholder={hint}
-        onChange={(e) =>
-          patch({ [key]: type === "number" ? +e.target.value : e.target.value })
-        }
-      />
-    </label>
+    <div className="genfield">
+      <label htmlFor={"field-" + key}>{title}</label>
+      <div className="genrow">
+        <input
+          id={"field-" + key}
+          disabled={pending === key}
+          type={visible[key] ? "text" : type}
+          required={required}
+          autoComplete={type === "password" ? "new-password" : "off"}
+          min={type === "number" ? 0 : undefined}
+          value={String(n[key] || "")}
+          placeholder={hint}
+          onChange={(e) =>
+            patch({
+              [key]: type === "number" ? +e.target.value : e.target.value,
+              ...(key === "PrivateKey" ? { PublicKey: "" } : {}),
+            })
+          }
+        />
+        {type === "password" && n[key] && (
+          <button
+            type="button"
+            onClick={() => reveal({ ...visible, [key]: !visible[key] })}
+          >
+            {visible[key] ? "隐藏" : "显示"}
+          </button>
+        )}
+        {["ShortID", "PrivateKey", "ClientID", "Obfs", "Secret"].includes(
+          key,
+        ) && (
+          <button
+            type="button"
+            className="gen"
+            disabled={!!pending}
+            aria-label={"生成" + title}
+            onClick={() => generate(key)}
+          >
+            {pending === key ? "生成中" : n[key] ? "重新生成" : "生成"}
+          </button>
+        )}
+      </div>
+    </div>
   );
   const choose = (
     key: keyof Node,
@@ -48,7 +108,12 @@ export default function NodeOptions({
       {title}
       <select
         value={String(n[key] || initial)}
-        onChange={(e) => patch({ [key]: e.target.value })}
+        onChange={(e) =>
+          patch({
+            [key]: e.target.value,
+            ...(p === "ss2022" && key === "Method" ? { Secret: "" } : {}),
+          })
+        }
       >
         {items.map((v) => (
           <option key={v} value={v}>
@@ -68,8 +133,38 @@ export default function NodeOptions({
       {title}
     </label>
   );
+  if (p === "tunnel")
+    return (
+      <>
+        <div className="fields">
+          {field("PortEnd", "监听结束端口", "单端口留空", "number")}
+          {choose("Transport", "网络类型", ["tcp", "udp", "tcp,udp"])}
+        </div>
+        {field("Listen", "监听 IP", c.Listen)}
+        {field("Destination", "目标主机", "域名或 IP", "text", true)}
+        {field("DestinationPort", "目标起始端口", "443", "number", true)}
+        <p className="hint">
+          转发 {n.Port}
+          {n.PortEnd ? "–" + n.PortEnd : ""} → {n.Destination || "目标主机"}:
+          {n.DestinationPort || "端口"}
+          {n.PortEnd && n.DestinationPort
+            ? "–" + (n.DestinationPort + n.PortEnd - n.Port)
+            : ""}{" "}
+          · 最多 512 个端口，按顺序一一对应。
+        </p>
+        <p>
+          端口中转无需认证。监听 0.0.0.0 或 ::
+          会对所有接口开放端口，请核对防火墙和路由规则。
+        </p>
+      </>
+    );
   return (
     <>
+      {issue && (
+        <p className="error" role="alert">
+          {issue}
+        </p>
+      )}
       {x && (
         <>
           <div className="fields">
@@ -95,7 +190,10 @@ export default function NodeOptions({
                   httpupgrade: "HTTPUpgrade",
                 }).map(([k, v]) => (
                   <option
-                    disabled={reality && ["ws", "httpupgrade"].includes(k)}
+                    disabled={
+                      (box && k === "xhttp") ||
+                      (reality && ["ws", "httpupgrade"].includes(k))
+                    }
                     value={k}
                     key={k}
                   >
@@ -117,6 +215,7 @@ export default function NodeOptions({
                     Target: "",
                     ShortID: "",
                     PrivateKey: "",
+                    PublicKey: "",
                     Transport:
                       r && ["ws", "httpupgrade"].includes(transport)
                         ? "tcp"
@@ -128,11 +227,6 @@ export default function NodeOptions({
                         ? "xtls-rprx-vision"
                         : "",
                     Cert: e.target.value === "tls" ? c.Certs[0]?.ID || "" : "",
-                    Enabled: !n.ID
-                      ? r
-                        ? true
-                        : e.target.value === "tls" && !!c.Certs.length
-                      : n.Enabled,
                     ALPN: "",
                   });
                 }}
@@ -155,11 +249,12 @@ export default function NodeOptions({
                 transport === "grpc" ? "服务名" : "路径",
                 transport === "grpc" ? "poly" : "/",
               )}
-              {field(
-                "Host",
-                transport === "grpc" ? "Authority" : "Host",
-                "可选",
-              )}
+              {!(box && transport === "grpc") &&
+                field(
+                  "Host",
+                  transport === "grpc" ? "Authority" : "Host",
+                  "可选",
+                )}
             </div>
           )}
           {transport === "xhttp" &&
@@ -175,15 +270,6 @@ export default function NodeOptions({
             choose("Flow", "Flow", ["", "xtls-rprx-vision"])}
         </>
       )}
-      {!local(p) &&
-        p !== "naive" &&
-        field(
-          "Address",
-          "客户端连接地址",
-          needs ? "默认使用证书域名" : c.Address || "服务器 IP 或域名",
-          "text",
-          !needs && !c.Address && n.Enabled,
-        )}
       {reality && (
         <section className="subbox">
           <h3>REALITY</h3>
@@ -195,7 +281,7 @@ export default function NodeOptions({
           {field(
             "SNI",
             "Server Names · SNI",
-            "多个域名用逗号分隔",
+            box ? "单个目标域名" : "多个域名用逗号分隔",
             "text",
             true,
           )}
@@ -227,17 +313,17 @@ export default function NodeOptions({
                 : "留空自动生成 X25519 密钥对",
             "password",
           )}
-          {keep?.PublicKey && (
+          {n.PublicKey && (
             <>
               <label>
-                当前服务端公钥
+                服务端公钥
                 <input
                   readOnly
                   onFocus={(e) => e.target.select()}
-                  value={keep.PublicKey}
+                  value={n.PublicKey}
                 />
               </label>
-              {flag("Rotate", "保存时更换密钥对，原链接将失效")}
+              {keep && n.PrivateKey && <p>保存后原链接将失效。</p>}
             </>
           )}
         </>
@@ -257,10 +343,12 @@ export default function NodeOptions({
               value={n.Cert}
               onChange={(e) => patch({ Cert: e.target.value })}
             >
-              <option value="">暂不选择</option>
+              <option value="">请选择证书</option>
               {c.Certs.map((t) => (
                 <option key={t.ID} value={t.ID}>
-                  {t.Domain} · {new Date(t.Expires).toLocaleDateString()}
+                  {t.Domain}
+                  {t.Panel ? " · 面板证书" : ""} ·{" "}
+                  {new Date(t.Expires).toLocaleDateString()}
                 </option>
               ))}
             </select>
@@ -268,7 +356,7 @@ export default function NodeOptions({
           {!n.Cert && (
             <p className="hint">
               TLS 需要匹配域名的证书。
-              {x ? "也可切换到 REALITY。" : "可先停用保存。"}
+              {x ? "也可切换到 REALITY。" : "请先在证书库导入。"}
             </p>
           )}
           {field(
@@ -283,7 +371,7 @@ export default function NodeOptions({
               {choose("TLSMax", "最高版本", ["", "1.2", "1.3"])}
             </div>
             {field("ALPN", "ALPN", "留空使用协议默认值，多项用逗号分隔")}
-            {x && flag("RejectUnknown", "拒绝无法匹配的 SNI")}
+            {x && !box && flag("RejectUnknown", "拒绝无法匹配的 SNI")}
           </details>
         </>
       )}
@@ -352,14 +440,40 @@ export default function NodeOptions({
       )}
       {!local(p) && (
         <details>
-          <summary>监听与连接选项</summary>
+          <summary>高级选项 · 监听与连接地址</summary>
+          {p !== "naive" &&
+            field(
+              "Address",
+              "客户端连接地址",
+              c.Address ||
+                (needs ? n.SNI : "") ||
+                c.Certs.find((t) => t.ID === n.Cert)?.Domain ||
+                autoAddress ||
+                "自动获取服务器公网 IP",
+            )}
+          <p>
+            用于生成分享链接和二维码。留空自动选择，反向代理或端口映射时可单独指定。
+          </p>
           {field("Listen", "单节点监听 IP", c.Listen)}
           {x && (
             <>
               {field("KeepAlive", "TCP 保活间隔 · 秒", "内核默认", "number")}
               {flag("FastOpen", "TCP Fast Open")}
-              {flag("Sniff", "嗅探 HTTP、TLS 和 QUIC")}
-              {n.Sniff && flag("RouteOnly", "仅用于路由，不改写目标")}
+              {box ? (
+                <label className="check">
+                  <input
+                    type="checkbox"
+                    checked={!!n.Sniff}
+                    onChange={(e) =>
+                      patch({ Sniff: e.target.checked, RouteOnly: true })
+                    }
+                  />
+                  嗅探协议用于路由
+                </label>
+              ) : (
+                flag("Sniff", "嗅探 HTTP、TLS 和 QUIC")
+              )}
+              {!box && n.Sniff && flag("RouteOnly", "仅用于路由，不改写目标")}
             </>
           )}
         </details>

@@ -66,7 +66,7 @@ func (n *Node) options() error {
 	if strings.ContainsAny(n.Host+n.Path+n.ALPN+n.Username+n.Obfs, "\r\n\x00") {
 		return errors.New("参数不能包含换行或空字符")
 	}
-	if protocols[p] != "xray" {
+	if !streamProtocol(p) {
 		n.Security = ""
 	}
 	if n.needsCert() {
@@ -123,7 +123,7 @@ func (n *Node) options() error {
 		}
 		return nil
 	}
-	if protocols[p] == "xray" {
+	if streamProtocol(p) {
 		return n.streamOptions()
 	}
 	n.Security = ""
@@ -248,6 +248,20 @@ func (n *Node) streamOptions() error {
 
 func (n Node) xray(c Config) M {
 	in := M{"tag": n.ID, "listen": n.listen(c), "port": n.Port, "protocol": n.Protocol}
+	switch n.Protocol {
+	case "socks", "http":
+		settings := M{"accounts": []M{{"user": n.Username, "pass": n.Secret}}}
+		if n.Protocol == "socks" {
+			settings["auth"] = "password"
+			settings["udp"] = true
+		}
+		in["settings"] = settings
+		return in
+	case "shadowsocks", "ss2022":
+		in["protocol"] = "shadowsocks"
+		in["settings"] = M{"method": n.Method, "password": n.Secret, "network": "tcp,udp"}
+		return in
+	}
 	if n.Protocol == "wireguard" {
 		_, pub, _ := keyPair(n.Secret, base64.StdEncoding)
 		in["settings"] = M{"secretKey": n.PrivateKey, "mtu": n.MTU, "noKernelTun": true, "peers": []M{{"publicKey": pub, "allowedIPs": []string{n.PeerIP + "/32"}}}}
@@ -314,3 +328,40 @@ func (n Node) xray(c Config) M {
 	return in
 }
 func partsPEM(s string) []string { return strings.Split(strings.TrimSpace(s), "\n") }
+
+// New values exist only in the draft until the administrator saves.
+func generate(n Node, field string) (M, error) {
+	switch field {
+	case "ShortID":
+		return M{field: random(8)}, nil
+	case "Obfs":
+		return M{field: random(16), "ClearObfs": false}, nil
+	case "ClientID":
+		return M{field: uuid.NewString()}, nil
+	case "Secret":
+		if oneOf(n.Protocol, "vless", "vmess") {
+			return M{field: uuid.NewString()}, nil
+		}
+		if n.Protocol == "ss2022" {
+			if n.Method == "" {
+				n.Method = "2022-blake3-aes-128-gcm"
+			}
+			b := make([]byte, n.keySize())
+			rand.Read(b)
+			return M{field: base64.StdEncoding.EncodeToString(b)}, nil
+		}
+		if n.Protocol == "wireguard" {
+			key, _, err := keyPair("", base64.StdEncoding)
+			return M{field: key}, err
+		}
+		return M{field: random(16)}, nil
+	case "PrivateKey":
+		enc := base64.RawURLEncoding
+		if n.Protocol == "wireguard" {
+			enc = base64.StdEncoding
+		}
+		key, pub, err := keyPair("", enc)
+		return M{field: key, "PublicKey": pub, "Rotate": false}, err
+	}
+	return nil, errors.New("该字段不支持自动生成")
+}

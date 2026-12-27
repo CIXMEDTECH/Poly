@@ -149,8 +149,12 @@ func TestProtocols(t *testing.T) {
 	c := Config{Listen: "127.0.0.1", Address: cert.Domain, Certs: []Certificate{cert}}
 	for p := range protocols {
 		n := Node{ID: uuid.NewString(), Protocol: p, Port: 35200 + len(c.Nodes), Enabled: true, Cert: cert.ID}
+		if p == "tunnel" {
+			n.Destination = "127.0.0.1"
+			n.DestinationPort = 31001
+		}
 		c.Nodes = append(c.Nodes, n)
-		if protocols[p] == "xray" {
+		if streamProtocol(p) && protocols[p] == "xray" {
 			n.ID = uuid.NewString()
 			n.Port++
 			n.Transport = "ws"

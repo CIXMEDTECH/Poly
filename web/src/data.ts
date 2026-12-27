@@ -13,15 +13,21 @@ export const protocols: Record<string, string> = {
   socks: "SOCKS5",
   http: "HTTP",
   mixed: "Mixed",
+  tunnel: "Tunnel",
 };
-export const core = (p: string) =>
-  ["vless", "vmess", "trojan", "wireguard"].includes(p) ? "xray" : "sing-box";
+export const stream = (p: string) => ["vless", "vmess", "trojan"].includes(p);
 export const local = (p: string) => ["socks", "http", "mixed"].includes(p);
 export const tls = (p: string) =>
-  !local(p) && !["ss2022", "shadowsocks", "wireguard"].includes(p);
+  !local(p) &&
+  p !== "tunnel" &&
+  !["ss2022", "shadowsocks", "wireguard"].includes(p);
 export const udp = (p: string) =>
   ["tuic", "hysteria2", "hysteria", "wireguard"].includes(p);
 export type Node = {
+  Destination?: string;
+  PortEnd?: number;
+  DestinationPort?: number;
+  DestinationEnd?: number;
   Address?: string;
   Listen?: string;
   Security?: string;
@@ -65,6 +71,9 @@ export type Node = {
   Enabled: boolean;
 };
 export type Cert = {
+  Managed?: boolean;
+  Auto?: boolean;
+  Panel?: boolean;
   ID: string;
   Domain: string;
   Expires: string;
@@ -82,6 +91,8 @@ export type Stats = {
   Tx?: number;
 };
 export type Rule = {
+  Scope?: string;
+  Exclude?: string[];
   Sets?: string;
   Name?: string;
   Source?: string;
@@ -96,6 +107,7 @@ export type Rule = {
   Disabled?: boolean;
 };
 export type Outbound = {
+  Scope?: string;
   Security?: string;
   Flow?: string;
   ShortID?: string;
@@ -183,6 +195,8 @@ export type Maintenance = {
   job: { Target: string; Busy: boolean; Failed: boolean; Message: string };
 };
 export type State = {
+  Choices: Record<string, string[]>;
+  AutoAddress: string;
   Maintenance: Maintenance;
 
   Report?: {
@@ -194,6 +208,8 @@ export type State = {
   };
 
   Config: {
+    Assignment: Record<string, string>;
+    Policy: { Rules: Rule[]; Outbounds: Outbound[]; Groups: Balancer[] };
     Network: NetworkConfig;
     Box: BoxConfig;
     Revision: number;
@@ -331,7 +347,7 @@ export function share(n: Node, host: string) {
   const params = new URLSearchParams();
   if (security !== "none") params.set("sni", sni);
   if (alpn && security === "tls") params.set("alpn", alpn);
-  if (core(p) === "xray") {
+  if (stream(p)) {
     params.set("security", security);
     params.set("type", n.Transport);
     if (p === "vless") params.set("encryption", "none");

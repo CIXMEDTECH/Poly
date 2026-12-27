@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useState, useEffect } from "react";
 import {
   ArrowDownToLine,
   Database,
@@ -45,6 +45,35 @@ export default function Updates({
     [note, tell] = useState("");
   const [lists, list] = useState<Record<string, string[]>>({}),
     [tags, tag] = useState<Record<string, string>>({});
+  const [loading, load] = useState<Record<string, boolean>>({}),
+    [errors, record] = useState<Record<string, string>>({});
+  async function versions(target: "panel" | "xray" | "sing-box") {
+    load((v) => ({ ...v, [target]: true }));
+    record((v) => ({ ...v, [target]: "" }));
+    try {
+      const all: string[] = await api("versions", {
+        Update: { Target: target },
+      });
+      const options =
+        target === "panel"
+          ? all.filter((t) => newer(t, data.panel.Version))
+          : all;
+      list((v) => ({ ...v, [target]: options }));
+      tag((v) => ({
+        ...v,
+        [target]: options.includes(v[target]) ? v[target] : options[0] || "",
+      }));
+    } catch (e) {
+      record((v) => ({ ...v, [target]: (e as Error).message }));
+    } finally {
+      load((v) => ({ ...v, [target]: false }));
+    }
+  }
+  useEffect(() => {
+    void versions("xray");
+    void versions("sing-box");
+    void versions("panel");
+  }, []);
   const busy = !!pending || job.Busy;
   async function run(target: Component, action: string) {
     const v = tags[target]?.trim() || "latest";
@@ -82,20 +111,9 @@ export default function Updates({
         Auto: auto,
         Hours: hours,
       };
-      if (action === "list") {
-        const all: string[] = await api("versions", { Update });
-        const options =
-          target === "panel"
-            ? all.filter((t) => newer(t, data.panel.Version))
-            : all;
-        list((old) => ({ ...old, [target]: options }));
-        tag((old) => ({ ...old, [target]: options[0] || "" }));
-        if (!options.length) tell("当前没有可升级的稳定版。");
-      } else {
-        await api("update", { Update });
-        if (action === "schedule") tell("自动更新计划已保存");
-        await refresh();
-      }
+      await api("update", { Update });
+      if (action === "schedule") tell("自动更新计划已保存");
+      await refresh();
     } catch (e) {
       fail(labels[target] + " · " + (e as Error).message);
     } finally {
@@ -138,30 +156,40 @@ export default function Updates({
               <strong>{labels[k]}</strong>
               <small>{item.Version || "未安装"}</small>
             </div>
-            <button disabled={busy} onClick={() => run(k, "list")}>
+            <button disabled={busy || loading[k]} onClick={() => versions(k)}>
               <RefreshCw />
-              {pending === k ? "处理中…" : "检查版本"}
+              {loading[k] ? "获取中…" : errors[k] ? "重试" : "刷新"}
             </button>
-            <input
+            <select
               aria-label={labels[k] + " 目标版本"}
-              placeholder="最新稳定版"
-              disabled={busy || !can}
               value={tags[k] || ""}
-              list={"versions-" + k}
+              disabled={busy || !can || loading[k] || !lists[k]?.length}
               onChange={(e) => tag({ ...tags, [k]: e.target.value })}
-            />
-            <datalist id={"versions-" + k}>
-              {lists[k]?.map((v) => (
-                <option key={v} value={v} />
+            >
+              {!lists[k]?.length && (
+                <option value="">
+                  {loading[k]
+                    ? "获取版本中…"
+                    : errors[k]
+                      ? "未获取版本"
+                      : "暂无更新"}
+                </option>
+              )}
+              {lists[k]?.map((v, i) => (
+                <option key={v} value={v}>
+                  {v}
+                  {v === item.Version ? " · 当前" : !i ? " · 最新" : ""}
+                </option>
               ))}
-            </datalist>
+            </select>
             <button
               className="primary"
               disabled={
                 busy ||
                 !can ||
-                item.Version === tags[k] ||
-                (k === "panel" && lists[k]?.length === 0 && !tags[k])
+                !tags[k] ||
+                loading[k] ||
+                item.Version === tags[k]
               }
               onClick={() => run(k, "install")}
             >
@@ -177,20 +205,7 @@ export default function Updates({
                 回退 {item.Previous}
               </button>
             )}
-            {lists[k]?.length > 0 && (
-              <div className="releases">
-                {lists[k].map((v) => (
-                  <button
-                    key={v}
-                    disabled={busy || !can}
-                    aria-pressed={v === tags[k]}
-                    onClick={() => tag({ ...tags, [k]: v })}
-                  >
-                    {v}
-                  </button>
-                ))}
-              </div>
-            )}
+            {errors[k] && <small className="fullrow error">{errors[k]}</small>}
             {!can && (
               <small className="fullrow">
                 当前为独立运行模式。安装新版 systemd 服务后可使用面板 OTA。

@@ -71,9 +71,9 @@ panel_tls() (
     if [[ $mode == auto-https ]]; then runuser -u poly -- rm -f -- "$state/.https-backup-$$"; fi
     exit 1
   fi
-  if [[ $mode == renew ]]; then
+  if [[ $mode == renew || $mode == renew-extra ]]; then
     [[ -n $result ]] || exit 0
-    systemctl try-restart poly
+    systemctl try-restart poly || exit 1
   elif [[ $mode == auto-https ]]; then
     if systemctl restart poly && sleep 2 && systemctl is-active --quiet poly; then
       runuser -u poly -- rm -f -- "$state/.https-backup-$$"
@@ -93,6 +93,9 @@ automatic() {
   local label='[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?'
   [[ ${#domain} -le 253 && $domain =~ ^($label\.)+[a-z]([a-z0-9-]{0,61}[a-z0-9])$ ]] ||
     die '请输入完整域名，例如 panel.example.com，不含 https://、端口或路径。'
+  if [[ $mode == renew-extra && ! -f "$acme/config/renewal/$domain.conf" ]]; then
+    die "找不到 $domain 的签发记录"
+  fi
   if [[ $mode == auto-https ]]; then
     warn "将为 $domain 申请 Let's Encrypt 证书并同意其服务条款。默认本机监听将改为公网 IPv4 HTTPS，保留面板端口。"
     warn '请确保域名解析到本机，TCP 80 可从公网访问且未被占用，面板端口已放行。'
@@ -189,15 +192,27 @@ case "${1:-menu}" in
    lock
    case $# in
      2) automatic auto-https "$2";;
-     3) panel_tls "$2" "$3" https; disable_timer;;
+     3) panel_tls "$2" "$3" https;;
      *) die '用法：poly https 域名 或 poly https 证书链 私钥';;
    esac;;
- renew) lock; domain=$(server auto-domain)
-        if [[ -n $domain ]]; then automatic renew "$domain"; fi;;
- restore-timer) domain=$(server auto-domain)
+ renew) lock
+        current=$(server auto-domain)
+        domains=$(server auto-domains)
+        failed=0
+        while IFS= read -r domain; do
+          [[ -n $domain ]] || continue
+          mode=renew-extra
+          if [[ $domain == "$current" ]]; then mode=renew; fi
+          if ! (automatic "$mode" "$domain"); then
+            warn "$domain 续期失败，继续处理其他证书"
+            failed=1
+          fi
+        done <<< "$domains"
+        exit "$failed";;
+ restore-timer) domain=$(server auto-domains)
                 if [[ -n $domain ]]; then enable_timer; fi;;
  reset) lock; configure reset;;
- local) lock; configure local; disable_timer;;
+ local) lock; configure local;;
  start|stop|restart|status) systemctl --no-pager "$1" poly;;
  logs) journalctl -u poly -n 80 --no-pager;;
  update) exec bash "$base/install.sh" "${2:-latest}";;

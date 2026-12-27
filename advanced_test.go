@@ -169,6 +169,11 @@ func TestAdvancedProtocols(t *testing.T) {
 
 // Exercise a full REALITY handshake without using a public target or DNS.
 func TestLoopbackReality(t *testing.T) {
+	for _, k := range cores {
+		t.Run(k, func(t *testing.T) { loopbackReality(t, k) })
+	}
+}
+func loopbackReality(t *testing.T, k string) {
 	bin := os.Getenv("POLY_TEST_CORES")
 	if bin == "" {
 		t.Skip("set POLY_TEST_CORES")
@@ -209,6 +214,11 @@ func TestLoopbackReality(t *testing.T) {
 
 	c.Network.Outbounds = []Outbound{{Tag: "mock", Protocol: "http", Address: "127.0.0.1", Port: site.Listener.Addr().(*net.TCPAddr).Port}}
 	c.Network.Rules = []Rule{{Domain: "full:check.invalid", Target: "mock"}, {Network: "tcp,udp", Target: "blocked"}}
+	c.Assignment = map[string]string{"vless": k}
+	c.Policy = &Policy{Rules: c.Network.Rules, Outbounds: c.Network.Outbounds}
+	if err := c.compilePolicy(); err != nil {
+		t.Fatal(err)
+	}
 	if err := c.validate(20530); err != nil {
 		t.Fatal(err)
 	}

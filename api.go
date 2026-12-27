@@ -15,6 +15,7 @@ import (
 )
 
 type app struct {
+	publicIP        string
 	job             job
 	panel           panelState
 	restart         func()
@@ -31,6 +32,8 @@ type app struct {
 	stats           metrics
 }
 type request struct {
+	Assignment                                      map[string]string
+	Policy                                          *Policy
 	Box                                             *BoxNetwork
 	Update                                          updateRequest
 	Network                                         *Network
@@ -50,8 +53,8 @@ func (a *app) event(msg string) {
 }
 func (a *app) view() M {
 	c := a.c
-	c.Certs = slices.Clone(c.Certs)
-	c.Nodes = slices.Clone(c.Nodes)
+	c.Certs = append([]Certificate{}, c.Certs...)
+	c.Nodes = append([]Node{}, c.Nodes...)
 	for i := range c.Certs {
 		c.Certs[i].Key = ""
 		c.Certs[i].PEM = ""
@@ -70,6 +73,19 @@ func (a *app) view() M {
 	for i := range c.Network.Outbounds {
 		c.Network.Outbounds[i].Password = ""
 	}
+	policy := c.policy()
+	policy.Outbounds = slices.Clone(policy.Outbounds)
+	for i := range policy.Outbounds {
+		policy.Outbounds[i].Password = ""
+	}
+	c.Policy = &policy
+	choices := map[string][]string{}
+	assignment := map[string]string{}
+	for p := range protocols {
+		choices[p] = supportedCores(p)
+		assignment[p] = c.core(p)
+	}
+	c.Assignment = assignment
 	var report *networkReport
 	if c.Network.monitored() && a.eng.running["xray"].alive() {
 		report = c.Network.report()
@@ -82,12 +98,12 @@ func (a *app) view() M {
 		}
 		if a.eng.running[k].alive() {
 			state = "运行中"
-		} else if slices.ContainsFunc(c.Nodes, func(n Node) bool { return n.Enabled && protocols[n.Protocol] == k }) {
+		} else if slices.ContainsFunc(c.Nodes, func(n Node) bool { return n.Enabled && c.core(n.Protocol) == k }) {
 			state = "异常"
 		}
 		status[k] = state
 	}
-	return M{"Maintenance": a.maintenanceView(), "Report": report, "Config": c, "Cores": status, "Version": version, "Events": a.events, "Panel": a.settings.url(), "Stats": a.stats.sample()}
+	return M{"AutoAddress": a.address(), "Choices": choices, "Maintenance": a.maintenanceView(), "Report": report, "Config": c, "Cores": status, "Version": version, "Events": a.events, "Panel": a.settings.url(), "Stats": a.stats.sample()}
 }
 func mergeOutbounds(next, previous []Outbound) []Outbound {
 	next = slices.Clone(next)
@@ -96,7 +112,7 @@ func mergeOutbounds(next, previous []Outbound) []Outbound {
 			continue
 		}
 		for _, old := range previous {
-			if old.Tag == o.Tag && old.Protocol == o.Protocol && old.Username == o.Username && old.Address == o.Address && old.Port == o.Port {
+			if old.Scope == o.Scope && old.Tag == o.Tag && old.Protocol == o.Protocol && old.Username == o.Username && old.Address == o.Address && old.Port == o.Port {
 				next[i].Password = old.Password
 				break
 			}
@@ -116,6 +132,7 @@ func (a *app) change(q request) error {
 	c.Certs = slices.Clone(c.Certs)
 	idx := slices.IndexFunc(c.Nodes, func(n Node) bool { return n.ID == q.ID })
 	msg := ""
+	var removed *Certificate
 	switch q.Action {
 	case "save":
 		n := q.Node
@@ -161,7 +178,31 @@ func (a *app) change(q request) error {
 			c.Nodes = slices.Delete(c.Nodes, idx, idx+1)
 			msg = "已删除节点"
 		}
+	case "assign":
+		if len(q.Assignment) != len(protocols) {
+			return errors.New("协议列表已变化，请刷新")
+		}
+		for p, k := range q.Assignment {
+			if !slices.Contains(supportedCores(p), k) {
+				return fmt.Errorf("%s 不支持 %s", k, p)
+			}
+			if c.core(p) != k && !a.eng.installed(k) {
+				return fmt.Errorf("请先安装 %s", k)
+			}
+		}
+		c.Assignment = q.Assignment
+		if err := c.compatibility(); err != nil {
+			return err
+		}
+		msg = "已更新协议归属"
 	case "network":
+		if q.Policy != nil {
+			v := *q.Policy
+			v.Outbounds = mergeOutbounds(v.Outbounds, c.policy().Outbounds)
+			c.Policy = &v
+		} else if c.Policy != nil && (q.Network != nil || q.Box != nil) {
+			return errors.New("请刷新后使用统一网络设置")
+		}
 		if q.Box != nil {
 			b := *q.Box
 			b.Outbounds = mergeOutbounds(b.Outbounds, c.Box.Outbounds)
@@ -177,6 +218,7 @@ func (a *app) change(q request) error {
 		msg = "已更新网络设置"
 	case "certificate":
 		cert := q.Cert
+		cert.Panel, cert.Managed, cert.Auto = false, false, false
 		cert.Domain = strings.TrimSpace(cert.Domain)
 		if err := cert.check(); err != nil {
 			return err
@@ -188,6 +230,9 @@ func (a *app) change(q request) error {
 			if i < 0 || c.Certs[i].Domain != cert.Domain {
 				return errors.New("替换证书时域名必须一致")
 			}
+			if c.Certs[i].Managed {
+				return errors.New("命令行证书请通过 poly https 更新")
+			}
 			cert.ID = q.ID
 			c.Certs[i] = cert
 			msg = "已替换证书"
@@ -195,8 +240,12 @@ func (a *app) change(q request) error {
 			c.Certs = append(c.Certs, cert)
 		}
 	case "removeCert":
-		if c.certificate(q.ID) == nil {
+		removed = a.c.certificate(q.ID)
+		if removed == nil {
 			return errors.New("证书不存在")
+		}
+		if removed.Panel {
+			return errors.New("该证书正在用于面板")
 		}
 		c.Certs = slices.DeleteFunc(c.Certs, func(v Certificate) bool { return v.ID == q.ID })
 		msg = "已移除证书"
@@ -205,6 +254,9 @@ func (a *app) change(q request) error {
 	default:
 		return errors.New("未知操作")
 	}
+	if err := c.compilePolicy(); err != nil {
+		return err
+	}
 	c.Revision++
 	if err := c.validate(a.settings.Port); err != nil {
 		return err
@@ -212,7 +264,7 @@ func (a *app) change(q request) error {
 	if err := a.eng.checkGeo(c); err != nil {
 		return err
 	}
-	if q.Action == "network" {
+	if q.Action == "network" || q.Action == "assign" {
 		for _, k := range cores {
 			if a.eng.installed(k) && render(c, k) == nil {
 				if err := a.eng.checkTemplate(k, c); err != nil {
@@ -223,6 +275,11 @@ func (a *app) change(q request) error {
 	}
 	if err := a.eng.apply(a.c, c); err != nil {
 		return err
+	}
+	if removed != nil && removed.Managed {
+		if err := forget(a.eng.dir, q.ID); err != nil {
+			return errors.Join(err, a.eng.apply(c, a.c))
+		}
 	}
 	a.c = c
 	a.event(fmt.Sprintf("%s · #%d", msg, c.Revision))
@@ -246,6 +303,7 @@ func (a *app) api(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	var q request
+	q.Node.Enabled = true
 	if json.NewDecoder(http.MaxBytesReader(w, r.Body, 256<<10)).Decode(&q) != nil {
 		fail(400, "请求内容或大小不正确")
 		return
@@ -283,6 +341,14 @@ func (a *app) api(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
+	case "/api/generate":
+		values, err := generate(q.Node, q.Action)
+		if err != nil {
+			fail(400, err.Error())
+			return
+		}
+		out.Encode(values)
+		return
 	case "/api/versions":
 		a.mu.Unlock()
 		list, err := versions(r.Context(), q.Update.Target)
@@ -330,7 +396,12 @@ func (a *app) api(w http.ResponseWriter, r *http.Request) {
 	case "/api/export":
 		for _, n := range a.c.Nodes {
 			if n.ID == q.ID {
-				if n.endpoint(a.c) == "" || n.needsCert() && n.Cert == "" {
+				if n.Protocol == "tunnel" {
+					fail(400, "端口中转无需客户端配置")
+					return
+				}
+				host := a.clientHost(n)
+				if host == "" || !validHost(host) || n.needsCert() && n.Cert == "" {
 					fail(400, "请先配置服务器地址或证书")
 					return
 				}
@@ -338,7 +409,7 @@ func (a *app) api(w http.ResponseWriter, r *http.Request) {
 				if t := a.c.certificate(n.Cert); t != nil && n.SNI == "" {
 					n.SNI = t.Domain
 				}
-				out.Encode(M{"Node": n, "Host": n.endpoint(a.c)})
+				out.Encode(M{"Node": n, "Host": host})
 				return
 			}
 		}

@@ -16,7 +16,6 @@ import {
 import {
   api,
   parseWireGuard,
-  core,
   State,
   NetworkConfig,
   BoxConfig,
@@ -204,15 +203,11 @@ function Rows<T extends object>({
 export default function NetworkEditor({
   tab,
   go,
-  boxMode,
-  switchCore,
   state,
   save,
   busy,
 }: {
   tab: number;
-  boxMode: boolean;
-  switchCore: (v: boolean) => void;
   go: (n: number) => void;
   state: State;
   save: (body: object) => void;
@@ -224,54 +219,57 @@ export default function NetworkEditor({
     Address: c.Address,
     Listen: c.Listen,
   });
-  const [xray, setXray] = useState<NetworkConfig>(() => ({
+  const [w, set] = useState<NetworkConfig>(() => ({
     ...c.Network,
-    Rules: c.Network.Rules || [],
+    Rules: c.Policy.Rules || [],
+    Outbounds: c.Policy.Outbounds || [],
+    Balancers: c.Policy.Groups || [],
     DNS: c.Network.DNS || [],
-    Outbounds: c.Network.Outbounds || [],
-    Balancers: c.Network.Balancers || [],
   }));
   const [box, setBox] = useState<BoxConfig>(() => ({
     ...c.Box,
-    Rules: c.Box.Rules || [],
-    Outbounds: c.Box.Outbounds || [],
-    Groups: c.Box.Groups || [],
+    Rules: [],
+    Outbounds: [],
+    Groups: [],
   }));
-  const w: NetworkConfig = boxMode
-    ? {
-        ...defaults(),
-        Rules: box.Rules,
-        Outbounds: box.Outbounds,
-        Balancers: box.Groups,
-      }
-    : xray;
-  const set = (
-    next: NetworkConfig | ((old: NetworkConfig) => NetworkConfig),
-  ) => {
-    const v = typeof next === "function" ? next(w) : next;
-    if (boxMode)
-      setBox({
-        ...box,
-        Rules: v.Rules,
-        Groups: v.Balancers,
-        Outbounds: v.Outbounds,
-      });
-    else setXray(v);
-  };
+  const scopes = { "": "全局", xray: "仅 Xray", "sing-box": "仅 sing-box" };
+  const options = (scope = "") =>
+    Object.fromEntries(
+      Object.entries(scopes).filter(([v]) => !scope || scope === v),
+    );
+  const shared = (k: "Sniff" | "BlockPrivate", title: string) => (
+    <label className="check">
+      <input
+        type="checkbox"
+        ref={(el) => {
+          if (el) el.indeterminate = !!w[k] !== !!box[k];
+        }}
+        checked={!!w[k] && !!box[k]}
+        onChange={(e) => {
+          set({ ...w, [k]: e.target.checked });
+          setBox({ ...box, [k]: e.target.checked });
+        }}
+      />
+      {title}
+      {!!w[k] !== !!box[k] ? " · 目前仅 " + (w[k] ? "Xray" : "sing-box") : ""}
+    </label>
+  );
   const bf = fields(box, setBox);
   const f = fields(w, set),
     a = fields(address, addressSet);
-  const outs = [
-    "direct",
-    "blocked",
-    ...w.Outbounds.map((o) => o.Tag).filter(Boolean),
-  ];
-  const targets = [...outs, ...w.Balancers.map((b) => b.Tag).filter(Boolean)];
-  const nodes = Object.fromEntries(
-    c.Nodes.filter(
-      (n) => core(n.Protocol) === (boxMode ? "sing-box" : "xray"),
-    ).map((n) => [n.ID, n.Name]),
+  const outs = Array.from(
+    new Set([
+      "direct",
+      "blocked",
+      ...w.Outbounds.map((o) => o.Tag).filter(Boolean),
+    ]),
   );
+  const targets = Array.from(
+    new Set([...outs, ...w.Balancers.map((b) => b.Tag).filter(Boolean)]),
+  );
+  const nodes = Object.fromEntries(c.Nodes.map((n) => [n.ID, n.Name]));
+  const members = (r: Rule) =>
+    c.Nodes.filter((n) => !r.Scope || r.Scope === c.Assignment[n.Protocol]);
   const [testing, probe] = useState("");
   const [results, record] = useState<Record<string, string>>({});
   const [issue, problem] = useState("");
@@ -330,24 +328,15 @@ export default function NetworkEditor({
       className="panel netpanel"
       onSubmit={(e) => {
         e.preventDefault();
-        save({ ...address, Network: xray, Box: box });
+        const { Rules, Outbounds, Balancers, ...Network } = w;
+        save({
+          ...address,
+          Network,
+          Box: box,
+          Policy: { Rules, Outbounds, Groups: Balancers },
+        });
       }}
     >
-      <div className="coreswitch">
-        {["Xray", "sing-box"].map((k, i) => (
-          <button
-            key={k}
-            type="button"
-            aria-pressed={boxMode === !!i}
-            onClick={() => {
-              switchCore(!!i);
-              problem("");
-            }}
-          >
-            {k}
-          </button>
-        ))}
-      </div>
       <div className="nettabs">
         {tabs.map((t, i) => {
           const Icon = icons[i];
@@ -359,59 +348,51 @@ export default function NetworkEditor({
               onClick={() => go(i)}
             >
               <Icon />
-              {boxMode && i === 3 ? "策略组" : t}
+              {t}
             </button>
           );
         })}
       </div>
-      <p>
-        默认地址和监听 IP 由两个内核共用。其余设置只影响{" "}
-        {boxMode ? "sing-box" : "Xray"}。切换内核保留草稿，保存时一起应用。
-      </p>
-      {tab === 0 && boxMode && (
+      {tab === 0 && (
         <>
           <details open>
-            <summary>常规配置</summary>
-            <div className="netgrid">
-              {a.text("Address", "服务器地址", "客户端连接地址")}
-              {a.text("Listen", "默认监听 IP", "0.0.0.0")}
-              {bf.select(
-                "Final",
-                "默认出站",
-                targets.filter((t) => t !== "blocked"),
-              )}
-              {bf.select("Log", "日志等级", [
-                "warn",
-                "info",
-                "debug",
-                "trace",
-                "error",
-                "fatal",
-              ])}
-            </div>
-          </details>
-          <details open>
-            <summary>流量识别与阻断</summary>
-            {bf.flag("Sniff", "嗅探连接协议与域名")}
-            {bf.flag("BlockPrivate", "阻断私网目标 IP")}
-            {bf.flag("HijackDNS", "将识别到的 DNS 请求交给内置解析器")}
-            <p>
-              需要协议匹配或 DNS 接管时自动启用嗅探，基础阻断优先于自定义规则。
-            </p>
-          </details>
-        </>
-      )}
-      {tab === 0 && !boxMode && (
-        <>
-          <details open>
-            <summary>常规配置</summary>
+            <summary>全局设置</summary>
             <div className="netgrid">
               {a.text(
                 "Address",
-                "服务器地址",
-                "用于 REALITY、WireGuard 和 Shadowsocks 等",
+                "客户端连接地址 · 可选",
+                state.AutoAddress || "自动使用面板域名或公网 IP",
               )}
               {a.text("Listen", "默认监听 IP", "0.0.0.0")}
+            </div>
+            {shared("Sniff", "嗅探连接协议与域名")}
+            {shared("BlockPrivate", "阻断私网目标 IP")}
+            <p>
+              设置应用于全部内核。基础阻断先于路由规则生效。可在路由规则中单独指定或排除节点。
+            </p>
+          </details>
+          <details>
+            <summary>sing-box 专用设置</summary>
+            {bf.select(
+              "Final",
+              "默认出站",
+              targets.filter((t) => t !== "blocked"),
+            )}
+            {bf.select("Log", "日志等级", [
+              "warn",
+              "info",
+              "debug",
+              "trace",
+              "error",
+              "fatal",
+            ])}
+            {bf.flag("HijackDNS", "接管 DNS 请求")}
+            {bf.flag("Sniff", "嗅探协议")}
+            {bf.flag("BlockPrivate", "阻断私网目标 IP")}
+          </details>
+          <details>
+            <summary>Xray · 解析与出站测试</summary>
+            <div className="netgrid">
               {f.select("Freedom", "Freedom 出站解析策略", [
                 "AsIs",
                 "UseIP",
@@ -441,7 +422,7 @@ export default function NetworkEditor({
             </p>
           </details>
           <details>
-            <summary>统计与探测</summary>
+            <summary>Xray · 统计与探测</summary>
             {f.flag("Stats", "采集入站和出站流量")}
             {f.text("MetricsPort", "本机统计端口", "39109", "number")}
             <p>
@@ -450,7 +431,7 @@ export default function NetworkEditor({
             </p>
           </details>
           <details>
-            <summary>日志</summary>
+            <summary>Xray · 日志</summary>
             {f.select("Log", "Xray 日志等级", [
               "warning",
               "error",
@@ -462,7 +443,7 @@ export default function NetworkEditor({
             <p>通过 poly logs 查看 systemd 日志。</p>
           </details>
           <details>
-            <summary>基本路由</summary>
+            <summary>Xray · 基本路由</summary>
             {f.flag("BlockPrivate", "阻断私网、回环和链路本地目标 IP")}
             {f.flag("BlockBT", "阻断识别到的 BitTorrent 流量")}
             {f.flag("Sniff", "启用协议嗅探用于路由")}
@@ -480,7 +461,8 @@ export default function NetworkEditor({
                 if (
                   window.confirm("清空所有网络规则并恢复默认地址？保存后生效。")
                 ) {
-                  setXray(defaults());
+                  set(defaults());
+                  setBox({ Rules: [], Outbounds: [], Groups: [] });
                   addressSet({ Address: "", Listen: "0.0.0.0" });
                 }
               }}
@@ -493,13 +475,18 @@ export default function NetworkEditor({
       {tab === 1 && (
         <>
           <p>
-            自上而下匹配，第一条命中生效。多个值用逗号分隔。未匹配时使用{" "}
-            {boxMode ? box.Final || "direct" : "direct"}。
+            按顺序匹配。新规则默认对全部节点生效，多个值用逗号分隔。Xray
+            默认直连，sing-box 默认走 {box.Final || "direct"}。
           </p>
-          {w.BlockPrivate && (
-            <p className="hint">私网及本地 IP → blocked · 基本路由</p>
+          {(w.BlockPrivate || box.BlockPrivate) && (
+            <p className="hint">
+              私网 → blocked ·{" "}
+              {[w.BlockPrivate && "Xray", box.BlockPrivate && "sing-box"]
+                .filter(Boolean)
+                .join(" / ")}
+            </p>
           )}
-          {w.BlockBT && <p className="hint">bittorrent → blocked · 基本路由</p>}
+          {w.BlockBT && <p className="hint">bittorrent → blocked · Xray</p>}
           <Rows<Rule>
             title="规则"
             items={w.Rules}
@@ -515,45 +502,102 @@ export default function NetworkEditor({
                 <span>
                   {r.Domain || r.Sets || r.IP || r.Port || "任意目标"}
                 </span>
-                <span>{nodes[r.Inbound || ""] || "全部入站"}</span>
+                <span>
+                  {nodes[r.Inbound || ""] ||
+                    (r.Scope || "全局") +
+                      (r.Exclude?.length
+                        ? " · 排除 " + r.Exclude.length + " 个节点"
+                        : "")}
+                </span>
                 <span className="tag">→ {r.Target}</span>
               </>
             )}
-            render={(r, h) => (
+            render={(r, h, change) => (
               <>
                 {h.text("Name", "备注")}
-                {h.select(
-                  "Network",
-                  "网络",
-                  boxMode ? ["", "tcp", "udp"] : ["", "tcp", "udp", "tcp,udp"],
-                )}
+                {h.select("Network", "网络", ["", "tcp", "udp", "tcp,udp"])}
                 {h.text("Source", "来源 IP / CIDR")}
                 {h.text("SourcePort", "来源端口", "1024-65535")}
                 {h.text(
                   "Domain",
                   "目标域名",
-                  boxMode
+                  r.Scope === "sing-box"
                     ? "domain:example.org,full:a.test"
                     : "geosite:cn 或 domain:example.org",
                 )}
                 {h.text(
                   "IP",
                   "目标 IP / CIDR",
-                  boxMode ? "192.168.0.0/16" : "geoip:cn 或 192.168.0.0/16",
+                  r.Scope === "sing-box"
+                    ? "192.168.0.0/16"
+                    : "geoip:cn 或 192.168.0.0/16",
                 )}
                 {h.text("Port", "目标端口", "80,443,8000-9000")}
                 {h.text("Protocol", "嗅探协议", "http,tls,quic,bittorrent")}
-                {boxMode && (
-                  <>
-                    {h.text("Sets", "规则集 · 逗号分隔", "geoip-cn,geosite-cn")}
-                    <p>
-                      已下载：
-                      {state.Maintenance.geo.Sets?.join("、") ||
-                        "无，请先到设置下载"}
-                    </p>
-                  </>
+                <label>
+                  适用范围
+                  <select
+                    value={r.Scope || ""}
+                    onChange={(e) =>
+                      change({
+                        ...r,
+                        Scope: e.target.value,
+                        Inbound: "",
+                        Exclude: [],
+                      })
+                    }
+                  >
+                    {Object.entries(scopes).map(([id, title]) => (
+                      <option key={id} value={id}>
+                        {title}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {r.Scope === "sing-box" &&
+                  h.text("Sets", "本地规则集", "geoip-cn,geosite-cn")}
+                <label>
+                  入站
+                  <select
+                    value={r.Inbound || ""}
+                    onChange={(e) =>
+                      change({ ...r, Inbound: e.target.value, Exclude: [] })
+                    }
+                  >
+                    <option value="">全部入站</option>
+                    {members(r).map((n) => (
+                      <option key={n.ID} value={n.ID}>
+                        {n.Name}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {!r.Inbound && members(r).length > 0 && (
+                  <details>
+                    <summary>排除节点 · {r.Exclude?.length || 0}</summary>
+                    {members(r).map((n) => (
+                      <label className="check" key={n.ID}>
+                        <input
+                          type="checkbox"
+                          checked={r.Exclude?.includes(n.ID) || false}
+                          onChange={(e) =>
+                            change({
+                              ...r,
+                              Exclude: e.target.checked
+                                ? [...(r.Exclude || []), n.ID]
+                                : r.Exclude?.filter((x) => x !== n.ID),
+                            })
+                          }
+                        />
+                        {n.Name}
+                      </label>
+                    ))}
+                  </details>
                 )}
-                {h.select("Inbound", "入站", { "": "全部入站", ...nodes })}
+                <p>
+                  全局规则可用 geoip:cn 或 geosite:cn。sing-box 已下载的规则集 ·{" "}
+                  {state.Maintenance.geo.Sets?.join("、") || "无"}
+                </p>
                 {h.select("Target", "出站 / 均衡组", targets)}
                 {h.flag("Disabled", "停用规则")}
               </>
@@ -563,12 +607,12 @@ export default function NetworkEditor({
       )}
       {tab === 2 && (
         <>
-          {!boxMode && (
+          {
             <>
               {" "}
               <p>
-                点击条目编辑。闪电按钮测试已保存的出站，需先在基础配置保存测试
-                URL。
+                点击条目编辑。闪电按钮通过 Xray
+                测试已保存的出站，需先在基础配置保存测试 URL。
               </p>
               {issue && (
                 <p role="alert" className="error">
@@ -603,7 +647,10 @@ export default function NetworkEditor({
                       problem("");
                       set((prev) => ({
                         ...prev,
-                        Outbounds: [...prev.Outbounds, out],
+                        Outbounds: [
+                          ...prev.Outbounds,
+                          { ...out, Scope: "xray" },
+                        ],
                       }));
                     } catch (err) {
                       problem((err as Error).message);
@@ -612,41 +659,42 @@ export default function NetworkEditor({
                 />
               </details>
             </>
-          )}
+          }
           {["direct", "blocked"].map((t, i) => (
             <div className="netline builtin" key={t}>
               <b>{t}</b>
               <span className="tag">
-                {boxMode
-                  ? i
-                    ? "reject"
-                    : "direct"
-                  : i
-                    ? "blackhole"
-                    : "freedom"}
+                {i ? "blackhole / reject" : "freedom / direct"}
               </span>
-              {!boxMode && traffic(t)}
-              {!boxMode && lightning(t)}
+              {traffic(t)}
+              {lightning(t)}
             </div>
           ))}
           <Rows<Outbound>
             title="出站"
-            action={(o) => !boxMode && lightning(o.Tag)}
+            action={(o) => o.Scope !== "sing-box" && lightning(o.Tag)}
             items={w.Outbounds}
             set={(Outbounds) => set({ ...w, Outbounds })}
             empty={{ Tag: "", Protocol: "socks", Port: 1080 }}
             summary={(o) => (
               <>
                 <b>{o.Tag || "新出站"}</b>
-                <span className="tag">{o.Protocol}</span>
+                <span className="tag">
+                  {o.Protocol} · {o.Scope || "全局"}
+                </span>
                 <span>
                   {o.Address}:{o.Port}
                 </span>
-                {!boxMode && traffic(o.Tag)}
+                {o.Scope !== "sing-box" && traffic(o.Tag)}
               </>
             )}
             render={(o, h, change) => (
               <>
+                {h.select(
+                  "Scope",
+                  "适用范围",
+                  options(o.Protocol === "wireguard" ? "xray" : ""),
+                )}
                 {h.text("Tag", "标签", "唯一标识，例如 relay-1")}
                 <label>
                   出站协议
@@ -655,6 +703,8 @@ export default function NetworkEditor({
                     onChange={(e) =>
                       change({
                         Tag: o.Tag,
+                        Scope:
+                          e.target.value === "wireguard" ? "xray" : o.Scope,
                         Protocol: e.target.value,
                         Method: "aes-128-gcm",
                       })
@@ -667,11 +717,9 @@ export default function NetworkEditor({
                       "shadowsocks",
                       "trojan",
                       "wireguard",
-                    ]
-                      .filter((x) => !boxMode || x !== "wireguard")
-                      .map((x) => (
-                        <option key={x}>{x}</option>
-                      ))}
+                    ].map((x) => (
+                      <option key={x}>{x}</option>
+                    ))}
                   </select>
                 </label>
                 {h.text("Address", "服务器地址")}
@@ -727,54 +775,63 @@ export default function NetworkEditor({
                   "password",
                 )}
                 <p>
-                  修改标签、地址、端口或用户名后须重新输入凭据。重命名时请同步修改引用。
+                  修改适用范围、标签、地址、端口或用户名后须重新输入凭据。重命名时请同步修改引用。
                 </p>
               </>
             )}
           />
         </>
       )}
-      {tab === 3 && boxMode && (
+      {tab === 3 && (
         <>
           <p>
-            手动选择组默认使用首个成员。自动测速组每 3 分钟访问所填 HTTPS
-            地址。添加后请在规则或默认出站中选择。
+            全局自动测速使用基础配置中的 Xray 测试 URL。请先填写 HTTPS
+            地址，再选择两端都可用的成员。其他策略仅供标明的内核使用。
           </p>
           <Rows<Balancer>
-            title="策略组"
-            items={box.Groups}
-            set={(Groups) => setBox({ ...box, Groups })}
-            empty={{ Tag: "", Strategy: "selector", Members: "" }}
-            summary={(g) => (
+            title="均衡组"
+            items={w.Balancers}
+            set={(Balancers) => set({ ...w, Balancers })}
+            empty={{ Tag: "", Members: "", Strategy: "auto" }}
+            summary={(b) => (
               <>
-                <b>{g.Tag || "新策略组"}</b>
-                <span className="tag">{g.Strategy}</span>
-                {g.Members}
+                <b>{b.Tag || "新均衡组"}</b>
+                <span>{b.Members}</span>
+                <span className="tag">{b.Strategy}</span>
               </>
             )}
-            render={(g, h, change) => (
+            render={(b, h, change) => (
               <>
                 {h.text("Tag", "标签")}
-                {h.select("Strategy", "策略", {
-                  selector: "手动选择",
-                  urltest: "自动测速",
+                {h.select("Strategy", "分配策略", {
+                  auto: "全局 · 自动测速",
+                  random: "Xray · 随机",
+                  roundRobin: "Xray · 轮询",
+                  leastPing: "Xray · 最低延迟",
+                  selector: "sing-box · 首个成员优先",
+                  urltest: "sing-box · 自动测速",
                 })}
-                {g.Strategy === "urltest" &&
+                {b.Strategy === "urltest" &&
                   h.text("Fallback", "测试 URL", "https://…")}
+                {["random", "roundRobin", "leastPing"].includes(b.Strategy) &&
+                  h.select("Fallback", "备用出站 · 需开启测试", {
+                    "": "无",
+                    ...Object.fromEntries(outs.map((x) => [x, x])),
+                  })}
                 <div>
-                  <label>成员 · 按勾选顺序</label>
+                  <label>成员</label>
                   {outs
                     .filter((x) => x !== "blocked")
                     .map((x) => {
-                      const list = g.Members.split(",").filter(Boolean);
+                      const list = b.Members.split(",").filter(Boolean);
                       return (
-                        <label className="check" key={x}>
+                        <label key={x} className="check">
                           <input
                             type="checkbox"
                             checked={list.includes(x)}
                             onChange={(e) =>
                               change({
-                                ...g,
+                                ...b,
                                 Members: (e.target.checked
                                   ? [...list, x]
                                   : list.filter((t) => t !== x)
@@ -783,9 +840,6 @@ export default function NetworkEditor({
                             }
                           />
                           {x}
-                          {list[0] === x && g.Strategy === "selector"
-                            ? " · 默认"
-                            : ""}
                         </label>
                       );
                     })}
@@ -795,127 +849,104 @@ export default function NetworkEditor({
           />
         </>
       )}
-      {tab === 3 && !boxMode && (
-        <Rows<Balancer>
-          title="均衡组"
-          items={w.Balancers}
-          set={(Balancers) => set({ ...w, Balancers })}
-          empty={{ Tag: "", Members: "", Strategy: "random" }}
-          summary={(b) => (
-            <>
-              <b>{b.Tag || "新均衡组"}</b>
-              <span>{b.Members}</span>
-              <span className="tag">{b.Strategy}</span>
-            </>
-          )}
-          render={(b, h, change) => (
-            <>
-              {h.text("Tag", "标签")}
-              {h.select("Strategy", "分配策略", {
-                random: "随机",
-                roundRobin: "轮询",
-                leastPing: "最低延迟 · 需开启测试",
-              })}
-              {h.select("Fallback", "备用出站 · 需开启测试", {
-                "": "无",
-                ...Object.fromEntries(outs.map((x) => [x, x])),
-              })}
-              <div>
-                <label>成员</label>
-                {outs
-                  .filter((x) => x !== "blocked")
-                  .map((x) => {
-                    const list = b.Members.split(",").filter(Boolean);
-                    return (
-                      <label key={x} className="check">
-                        <input
-                          type="checkbox"
-                          checked={list.includes(x)}
-                          onChange={(e) =>
-                            change({
-                              ...b,
-                              Members: (e.target.checked
-                                ? [...list, x]
-                                : list.filter((t) => t !== x)
-                              ).join(","),
-                            })
-                          }
-                        />
-                        {x}
-                      </label>
-                    );
-                  })}
-              </div>
-            </>
-          )}
-        />
-      )}
-      {tab === 4 && boxMode && (
+      {tab === 4 && (
         <>
-          <div className="netgrid">
-            {bf.text("Resolver", "上游 DNS IP", "留空使用系统解析")}
-            {bf.select("DNSStrategy", "解析策略", {
-              "": "默认",
-              prefer_ipv4: "优先 IPv4",
-              prefer_ipv6: "优先 IPv6",
-              ipv4_only: "仅 IPv4",
-              ipv6_only: "仅 IPv6",
-            })}
-          </div>
-          <p>指定 IP 时使用 UDP 53。出站域名与接管的 DNS 请求共用此解析器。</p>
-        </>
-      )}
-      {tab === 4 && !boxMode && (
-        <>
-          {f.select("DNSStrategy", "默认查询策略", dnsOptions)}
-          {f.flag("DisableCache", "禁用 DNS 缓存")}
-          {f.flag("DisableFallback", "关闭回退解析")}
+          <h3>共享 DNS</h3>
+          <p>
+            修改后将同时更新 Xray 和 sing-box 的默认 DNS，保留 Xray
+            分域规则。需要不同配置时，展开下方的内核专用设置。
+          </p>
           <label>
-            Hosts · 每行一组映射
-            <textarea
-              value={w.Hosts || ""}
-              placeholder="example.org=192.0.2.1"
-              onChange={(e) => set({ ...w, Hosts: e.target.value })}
+            默认 DNS IP
+            <input
+              placeholder="留空使用系统解析"
+              value={box.Resolver || ""}
+              onChange={(e) => {
+                const ip = e.target.value;
+                setBox({ ...box, Resolver: ip });
+                const extra = w.DNS.filter((d) => !!d.Domains);
+                set({ ...w, DNS: ip ? [...extra, { Address: ip }] : extra });
+              }}
             />
           </label>
-          <Rows<Resolver>
-            title="DNS 服务器"
-            items={w.DNS}
-            set={(DNS) => set({ ...w, DNS })}
-            empty={{ Address: "" }}
-            summary={(d) => (
-              <>
-                <b>{d.Address || "新服务器"}</b>
-                <span>{d.Domains || "所有域名"}</span>
-                <span>{d.Strategy || "继承默认"}</span>
-              </>
-            )}
-            render={(d, h) => (
-              <>
-                {h.text(
-                  "Address",
-                  "地址",
-                  "IP、localhost 或 https://…/dns-query",
-                )}
-                {h.text("Port", "端口", "默认", "number")}
-                {h.text("Domains", "优先解析域名", "domain:example.org")}
-                {h.text("Expected", "期望 IP / CIDR")}
-                {h.select("Strategy", "查询策略", {
-                  "": "继承默认",
-                  UseIP: "UseIP",
-                  UseIPv4: "UseIPv4",
-                  UseIPv6: "UseIPv6",
-                })}
-                {h.flag("SkipFallback", "不参加回退解析")}
-              </>
-            )}
-          />
-          <p>需要主动解析域名时，请同时调整基础配置中的 Freedom 或路由策略。</p>
+          {(w.DNS.filter((d) => !d.Domains).length > 1 ||
+            (w.DNS.find((d) => !d.Domains)?.Address || "") !==
+              (box.Resolver || "")) && (
+            <p className="hint">
+              当前默认 DNS 不同。上方显示 sing-box
+              的地址，修改会替换两侧的默认服务器列表。
+            </p>
+          )}
+          <details>
+            <summary>sing-box · DNS 策略</summary>
+            <div className="netgrid">
+              {bf.text("Resolver", "单独设置上游 IP", "留空使用系统解析")}
+              {bf.select("DNSStrategy", "解析策略", {
+                "": "默认",
+                prefer_ipv4: "优先 IPv4",
+                prefer_ipv6: "优先 IPv6",
+                ipv4_only: "仅 IPv4",
+                ipv6_only: "仅 IPv6",
+              })}
+            </div>
+            <p>
+              指定 IP 时使用 UDP 53。出站域名与接管的 DNS 请求共用此解析器。
+            </p>
+          </details>
+          <details>
+            <summary>Xray · DNS 服务器</summary>
+            {f.select("DNSStrategy", "默认查询策略", dnsOptions)}
+            {f.flag("DisableCache", "禁用 DNS 缓存")}
+            {f.flag("DisableFallback", "关闭回退解析")}
+            <label>
+              Hosts · 每行一组映射
+              <textarea
+                value={w.Hosts || ""}
+                placeholder="example.org=192.0.2.1"
+                onChange={(e) => set({ ...w, Hosts: e.target.value })}
+              />
+            </label>
+            <Rows<Resolver>
+              title="DNS 服务器"
+              items={w.DNS}
+              set={(DNS) => set({ ...w, DNS })}
+              empty={{ Address: "" }}
+              summary={(d) => (
+                <>
+                  <b>{d.Address || "新服务器"}</b>
+                  <span>{d.Domains || "所有域名"}</span>
+                  <span>{d.Strategy || "继承默认"}</span>
+                </>
+              )}
+              render={(d, h) => (
+                <>
+                  {h.text(
+                    "Address",
+                    "地址",
+                    "IP、localhost 或 https://…/dns-query",
+                  )}
+                  {h.text("Port", "端口", "默认", "number")}
+                  {h.text("Domains", "优先解析域名", "domain:example.org")}
+                  {h.text("Expected", "期望 IP / CIDR")}
+                  {h.select("Strategy", "查询策略", {
+                    "": "继承默认",
+                    UseIP: "UseIP",
+                    UseIPv4: "UseIPv4",
+                    UseIPv6: "UseIPv6",
+                  })}
+                  {h.flag("SkipFallback", "不参加回退解析")}
+                </>
+              )}
+            />
+            <p>
+              需要主动解析域名时，请同时调整基础配置中的 Freedom 或路由策略。
+            </p>
+          </details>
         </>
       )}
       {tab === 5 && (
         <>
-          {!boxMode && (
+          {
             <>
               <h3>连接策略</h3>
               <div className="netgrid">
@@ -928,24 +959,12 @@ export default function NetworkEditor({
                 {f.text("Idle", "空闲超时 · 秒", "使用内核默认值", "number")}
               </div>
             </>
-          )}
-          {boxMode && (
-            <button
-              type="button"
-              className="bad"
-              onClick={() => {
-                if (window.confirm("重置 sing-box 网络草稿？"))
-                  setBox({ Rules: [], Groups: [], Outbounds: [] });
-              }}
-            >
-              重置 sing-box 路由
-            </button>
-          )}
+          }
           <details>
             <summary>查看网络草稿 · 凭据已隐藏</summary>
             <pre>
               {JSON.stringify(
-                { ...address, ...(boxMode ? box : w) },
+                { ...address, Network: w, Box: box },
                 (k, v) => (k === "Password" ? undefined : v),
                 2,
               )}

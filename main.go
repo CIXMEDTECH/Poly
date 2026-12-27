@@ -81,6 +81,12 @@ func admin(file string, args []string) (Settings, error) {
 			return s, err
 		}
 	}
+	dir := filepath.Dir(file)
+	if oneOf(cmd, "local", "auto-https", "https") && s.HTTPS {
+		if err := remember(dir, s); err != nil {
+			return s, err
+		}
+	}
 	var pwd string
 	switch cmd {
 	case "serve":
@@ -92,6 +98,8 @@ func admin(file string, args []string) (Settings, error) {
 			fmt.Println("自动续期域名", s.AutoDomain)
 		}
 		return s, nil
+	case "auto-domains":
+		return s, listDomains(dir, s)
 	case "auto-domain":
 		fmt.Println(s.AutoDomain)
 		return s, nil
@@ -111,7 +119,7 @@ func admin(file string, args []string) (Settings, error) {
 		} else {
 			s.Bind = args[1]
 		}
-	case "https", "auto-https", "renew":
+	case "https", "auto-https", "renew", "renew-extra":
 		if (cmd == "https" && len(args) != 3) || (cmd != "https" && len(args) != 4) {
 			return s, errors.New("请提供证书链、私钥及自动签发所需的域名")
 		}
@@ -121,6 +129,12 @@ func admin(file string, args []string) (Settings, error) {
 		}
 		if s.Key, err = os.ReadFile(args[2]); err != nil {
 			return s, err
+		}
+		if cmd == "renew-extra" {
+			if old.AutoDomain == args[3] {
+				return old, errors.New("当前面板证书应使用 renew")
+			}
+			return old, renewArchived(dir, args[3], s.Cert, s.Key)
 		}
 		s.AutoDomain = ""
 		if cmd != "https" {
@@ -163,6 +177,11 @@ func admin(file string, args []string) (Settings, error) {
 			return s, e
 		}
 		l.Close()
+	}
+	if s.HTTPS && oneOf(cmd, "auto-https", "https", "renew") {
+		if err := remember(dir, s); err != nil {
+			return s, err
+		}
 	}
 	b, _ := json.Marshal(s)
 	if err = os.WriteFile(file+".tmp", b, 0600); err != nil {
@@ -226,6 +245,9 @@ func main() {
 		log.Fatal(e)
 	}
 	defer eng.close()
+	if err := loadLibrary(dir, s, &c); err != nil {
+		log.Fatal(err)
+	}
 	a := &app{settings: s, eng: eng, c: c, done: make(chan struct{})}
 	defer close(a.done)
 	a.panel, e = readPanel(dir)
@@ -261,7 +283,7 @@ func main() {
 			one.Box = BoxNetwork{}
 		}
 		for _, n := range c.Nodes {
-			if protocols[n.Protocol] == k {
+			if c.core(n.Protocol) == k {
 				one.Nodes = append(one.Nodes, n)
 			}
 		}
@@ -284,7 +306,7 @@ func main() {
 		ready := os.NewFile(3, "readiness")
 		healthy := true
 		for _, n := range c.Nodes {
-			if n.Enabled && !eng.running[protocols[n.Protocol]].alive() {
+			if n.Enabled && !eng.running[c.core(n.Protocol)].alive() {
 				healthy = false
 			}
 		}
@@ -301,6 +323,7 @@ func main() {
 		}
 		a.restart = func() { time.Sleep(time.Second); srv.Close() }
 	}
+	go a.detectAddress()
 	go a.scheduleGeo()
 	log.Println("Poly", s.url())
 	if err := srv.Serve(l); err != nil && !errors.Is(err, http.ErrServerClosed) {

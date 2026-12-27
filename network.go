@@ -27,11 +27,14 @@ type Network struct {
 	DNS                                                                        []Resolver
 }
 type Rule struct {
+	Scope                                                                          string
+	Exclude                                                                        []string
 	Sets                                                                           string
 	Name, Source, Network, Domain, IP, Port, Protocol, Inbound, Target, SourcePort string
 	Disabled                                                                       bool
 }
 type Outbound struct {
+	Scope                                                                       string
 	Security, Flow, ShortID, Fingerprint                                        string
 	Tag, Protocol, Address, Username, Password, Method, PublicKey, LocalIP, SNI string
 	Port                                                                        int
@@ -112,8 +115,8 @@ func (w Network) validate(c Config, panelPort int) error {
 			return errors.New("统计端口应在 1024–65535 内且不与面板冲突")
 		}
 		for _, n := range c.Nodes {
-			if n.Enabled && n.Port == w.port() && !udpOnly(n.Protocol) {
-				return errors.New("统计端口与节点冲突")
+			if n.Enabled && n.Port <= w.port() && w.port() <= n.lastPort() && oneOf("tcp", n.networks()...) {
+				return fmt.Errorf("统计端口 TCP/%d 与节点 %s 冲突", w.port(), n.Name)
 			}
 		}
 	}
@@ -202,15 +205,9 @@ func (w Network) validate(c Config, panelPort int) error {
 		if !tags[r.Target] && !groups[r.Target] || !oneOf(r.Network, "", "tcp", "udp", "tcp,udp") || !validPorts(r.Port) || !validPorts(r.SourcePort) || !validXrayIPs(r.IP) || !validXrayIPs(r.Source) {
 			return fmt.Errorf("规则 %d 的目标、网络、IP 或端口无效", i+1)
 		}
-		if r.Inbound != "" {
-			found := false
-			for _, n := range c.Nodes {
-				if n.ID == r.Inbound && protocols[n.Protocol] == "xray" {
-					found = true
-				}
-			}
-			if !found {
-				return fmt.Errorf("规则 %d 引用了已移除或非 Xray 节点", i+1)
+		for _, id := range parts(r.Inbound) {
+			if !c.hasInbound(id, "xray") {
+				return fmt.Errorf("规则 %d 的 Xray 入站已失效", i+1)
 			}
 		}
 		if len(r.render(groups)) < 3 {

@@ -1017,8 +1017,6 @@ dialog .protocols {
   border: 0;
   border-radius: 50%;
 }
-.coreswitch,
-.releases,
 .geoactions,
 .geohead,
 .geoactions label {
@@ -1026,29 +1024,6 @@ dialog .protocols {
   align-items: center;
   gap: 10px;
   flex-wrap: wrap;
-}
-.coreswitch {
-  background: var(--surface);
-  border: 1px solid var(--line);
-  gap: 3px;
-  padding: 4px;
-  width: fit-content;
-  border-radius: 12px;
-  margin-bottom: 12px;
-}
-.coreswitch button,
-.releases button {
-  background: transparent;
-  border: 1px solid transparent;
-  box-shadow: none;
-  padding: 7px 19px;
-  color: var(--text);
-}
-.coreswitch button[aria-pressed="true"],
-.releases button[aria-pressed="true"] {
-  color: var(--accent);
-  border-color: var(--line);
-  background: var(--card);
 }
 .updates {
   min-width: 0;
@@ -1065,19 +1040,8 @@ dialog .protocols {
 .package small {
   margin-top: 4px;
 }
-.package .fullrow,
-.releases {
+.package .fullrow {
   grid-column: 1/-1;
-}
-.releases {
-  gap: 6px;
-  padding: 9px;
-  border-radius: 10px;
-  background: var(--surface);
-}
-.releases button {
-  padding: 5px 10px;
-  font-size: 12px;
 }
 .geohead {
   padding-top: 22px;
@@ -1107,5 +1071,67 @@ dialog .protocols {
   }
   .geoactions {
     gap: 12px;
+  }
+}
+
+.assigngrid {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 180px), 1fr));
+  gap: 0 18px;
+}
+.assigngrid label,
+.genfield,
+.genrow input {
+  min-width: 0;
+}
+.assigngrid select:disabled {
+  background: var(--surface);
+  color: var(--muted);
+}
+.genrow {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin-top: 7px;
+}
+.genrow input {
+  margin: 0;
+  flex: 1;
+}
+.genrow button {
+  padding: 10px;
+  font-size: 13px;
+}
+.genrow .gen {
+  color: var(--accent);
+  background: var(--soft);
+  border-color: transparent;
+}
+.assignments footer,
+.row small {
+  flex-wrap: wrap;
+}
+.entry .mono,
+.row .grow {
+  overflow-wrap: anywhere;
+}
+.entry .mono {
+  white-space: normal;
+}
+@media (max-width: 560px) {
+  dialog:has(.protocols) .fields {
+    grid-template-columns: minmax(0, 1fr);
+    gap: 0;
+  }
+  .assigngrid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+    column-gap: 10px;
+  }
+  .assigngrid select {
+    padding-inline: 6px;
+    font-size: 14px;
+  }
+  .entry .mono {
+    max-width: 100%;
   }
 }

@@ -1,8 +1,10 @@
-# Poly · v0.1.1
+# Poly · v0.1.2
 
 个人服务器的协议配置面板。每个节点独立保存凭据，按需启动 Xray 和 sing-box。单管理员，无订阅、用户中心和插件系统。
 
 ## 一键安装
+
+从 0.1.1 升级到 0.1.2 时，请使用完整安装包更新一次命令行和续期脚本。仅通过网页 OTA 升级不会更新系统脚本，旧脚本无法为已解绑的证书续期。
 
 适用 Debian / Ubuntu、systemd、AMD64 或 ARM64。在服务器的 root Bash 执行以下命令。
 
@@ -10,7 +12,7 @@
 bash <(curl -fsSL https://raw.githubusercontent.com/CIXMEDTECH/Poly/main/install.sh)
 ```
 
-指定版本时在末尾加 `v0.1.1`。命令行主菜单为 `poly`。面板和内核按发布清单下载并核对 SHA-256，下载失败不会替换当前版本。首次安装会创建独立的 poly 系统账户，打印管理员 admin 的随机密码。
+指定版本时在末尾加 `v0.1.2`。命令行主菜单为 `poly`。面板和内核按发布清单下载并核对 SHA-256，下载失败不会替换当前版本。首次安装会创建独立的 poly 系统账户，打印管理员 admin 的随机密码。
 
 默认只监听服务器的 `127.0.0.1:20530`。在自己的电脑上执行以下命令，将服务器地址换成实际地址，保持终端开启。
 
@@ -29,7 +31,7 @@ poly https panel.example.com
 
 此操作会按需安装 Certbot，同意 [Let's Encrypt 服务条款](https://letsencrypt.org/repository/)，通过 HTTP-01 申请证书。签发成功后，默认本机监听会改为公网 IPv4 监听，保留面板端口。使用命令输出的 HTTPS 地址登录。已有自定义非回环监听地址会保留。
 
-`poly-renew.timer` 每天检查两次。请一直保留 TCP 80 用于续期。证书变更后会重启运行中的面板和内核。用 `journalctl -u poly-renew.service` 查看记录。自动签发仅适用于面板，节点证书单独管理。
+`poly-renew.timer` 每天检查两次。请一直保留 TCP 80 用于续期。证书变更后会重启运行中的面板和内核。用 `journalctl -u poly-renew.service` 查看记录。命令行签发或导入的证书会显示在「证书」中，TLS 节点可直接选用。面板和节点引用同一张证书，续期后一起更新。
 
 ## 常用命令
 
@@ -46,38 +48,52 @@ poly https panel.example.com
 | `poly local` | 恢复仅本机 HTTP，保留当前端口 |
 | `poly start` / `poly stop` / `poly restart` | 管理面板及其子进程 |
 | `poly status` / `poly logs` | 查看 systemd 状态或最近 80 行日志 |
-| `poly update` / `poly update v0.1.1` | 安装最新或指定版本 |
+| `poly update` / `poly update v0.1.2` | 安装最新或指定版本 |
 | `poly uninstall` | 选择保留数据或彻底卸载，回车取消 |
 
-修改面板设置会重启服务并中断现有连接。切换到手动导入或本机 HTTP 将停用自动续期。手动导入的证书是文件快照，外部续签后需要重新导入。
+修改面板设置会重启服务并中断现有连接。更换面板域名或切换到本机 HTTP 时，原证书继续独立续期，请保留对应域名解析和 TCP 80。若不再需要，先解除面板和节点引用，再从证书库移除。移除会停止 Poly 对该域名的续期，保留 Certbot 签发记录。手动导入的证书是文件快照，外部续签后需要重新导入。
 
 彻底卸载需输入 `DELETE Poly` 二次确认，会删除 `/var/lib/poly`、`/etc/poly-acme` 和服务账户。保留数据卸载后，重装会恢复原有自动续期设置。两种模式都保留系统 Certbot 和外部证书。
 
 ## 配置节点
 
-1. 在「网络 → 基础配置」填写服务器域名或 IP 和默认监听地址。单个节点可以覆盖连接地址和监听 IP，本机代理始终监听 127.0.0.1。
-2. 在「节点」选择协议。TLS 模式需要导入匹配的证书和未加密 PEM 私钥。使用通配符证书时填写实际子域名。节点 TLS 与面板 HTTPS 分开管理。
-3. 新节点留空会自动生成凭据。编辑同一协议时，密码留空保留原值。更换 SS 2022 算法时留空会生成新密钥。
-4. 保存并启用后可复制链接或打开二维码。面板先检查配置和端口，启动失败时尝试恢复旧配置。停用节点也能导出，启用后才能连接。
+1. 在「节点」选择协议和端口。TLS 节点直接选用证书库里的证书。使用通配符证书时填写实际子域名作为 SNI。
+2. UUID、密码、REALITY 密钥、Short ID 和 WireGuard 密钥等可点「生成」反复刷新。取消不影响已保存凭据。编辑时保密字段留空保留原值，更换 SS 2022 算法时留空会生成新密钥。
+3. 点击「保存」即启用新节点。编辑已停用节点时保留停用状态，可在列表切换开关。保存前检查配置、端口和内核兼容性，启动失败时尝试恢复旧配置。
+4. 客户端连接地址用于生成分享链接和二维码。普通节点优先使用单节点覆盖地址和全局手动地址。TLS 节点默认沿用证书域名或 SNI，以免面板改域名影响已有连接。REALITY 等节点默认用面板域名和节点端口。通过反向代理访问面板时，可在「高级选项」单独指定节点地址。
 
-| 内核 | 入站协议 | 可配置项 |
+没有默认域名时，Poly 先检查服务器网卡，再尝试向 [ipify](https://www.ipify.org/) 查询公网出口 IP。若处于 NAT 后，出口 IP 不一定能直接连接，请检查端口映射。取不到地址仍可启动节点，分享前需补填地址。本机代理始终使用回环地址。
+
+### 协议分配
+
+「设置 → 协议分配」统一管理每种入站协议。切换时同一协议的全部节点一起迁移，保留凭据与启停状态。出现不兼容的节点或规则时，面板阻止切换并提示冲突。切换入站不会改变同名协议的出站设置。
+
+| 默认内核 | 入站协议 | 支持切换到 |
 |---|---|---|
-| Xray | VLESS、VMess、Trojan | TCP、WebSocket、HTTPUpgrade、gRPC、XHTTP。TLS、REALITY 或无传输加密 |
-| Xray | WireGuard | 客户端 IPv4、双方密钥、MTU。导出单客户端配置 |
-| sing-box | Shadowsocks、SS 2022 | AES-GCM、ChaCha20 等 8 种算法 |
-| sing-box | Hysteria、Hysteria2 | 上下行速率，Hysteria2 支持 Salamander |
-| sing-box | TUIC v5、AnyTLS、Naive | TLS 参数、TUIC UUID 和拥塞控制、Naive 用户名 |
-| sing-box | SOCKS5、HTTP、Mixed | 本机用户名和密码 |
+| Xray | VLESS、VMess、Trojan | sing-box，需兼容传输与 TLS 参数。XHTTP 保留在 Xray |
+| Xray | Tunnel | sing-box |
+| Xray | WireGuard | 仅 Xray |
+| sing-box | Shadowsocks、SS 2022 | Xray，限共同支持的算法 |
+| sing-box | SOCKS5、HTTP | Xray |
+| sing-box | Hysteria、Hysteria2、TUIC v5、AnyTLS、Naive、Mixed | 仅 sing-box |
+
+### Tunnel 端口中转
+
+选择 Tunnel（dokodemo-door），填写监听端口、目标地址和目标起始端口，选择 TCP、UDP 或两者。监听结束端口留空即为单端口。比如监听 `10000–10100`、目标起始端口 `20000`，收到的 `10037` 流量会转至 `20037`。每条最多 512 个端口，按一个节点管理。端口冲突或检测到本机转发回环时整条拒绝。
+
+中转无需客户端凭据，不生成分享链接。监听所有接口会开放无认证转发，请核对防火墙和目标服务权限。转发受全局路由和私网阻断设置约束。
 
 ### 不导入证书创建 REALITY 节点
 
-选择 VLESS 和 TCP，再把安全层切到 REALITY，Flow 默认选中 `xtls-rprx-vision`。客户端连接地址填写自己的服务器 IP 或域名。SNI 填写与目标站证书匹配的域名，目标地址留空时使用第一个 SNI 的 443 端口。可填写多组 SNI 和 Short ID，导出使用各自的第一项。密钥和 Short ID 可由服务器自动生成。更换服务端密钥后需重新导入客户端配置。
+选择 VLESS 和 TCP，再把安全层切到 REALITY，Flow 默认选中 `xtls-rprx-vision`。客户端连接地址可留空。SNI 填写与目标站证书匹配的域名，目标地址留空时使用第一个 SNI 的 443 端口。Xray 可填写多组 SNI 和 Short ID，导出使用各自的第一项。密钥和 Short ID 可由服务器自动生成。更换服务端密钥后需重新导入客户端配置。
 
 REALITY 可搭配 TCP、gRPC 或 XHTTP。Vision 仅适用于 VLESS TCP 的 TLS 或 REALITY 模式。无传输加密的节点应部署在受保护的内网或 TLS 反向代理后方。客户端对分享格式的支持有差异，尤其是 VMess REALITY 和 XHTTP，尚未逐客户端验证。
 
 ## 网络配置
 
-在网络页切换 Xray 和 sing-box。两个内核共用服务器地址和默认监听 IP，分别保存路由、出站与 DNS。点击保存会一起提交两个内核的草稿。没有启用节点的内核保持待机。
+统一编辑规则、出站、均衡组和 DNS。新规则默认全局生效，可以指定单个入站、排除多个节点，或限定在某个内核。全局规则中，普通域名按完整域名匹配，`domain:` 表示后缀。GeoIP 与 GeoSite 条件分别创建规则，同时下载对应的 DAT 和 SRS 数据。全局自动测速组使用同一测试 URL，分别生成 Xray 最低延迟和 sing-box URLTest 配置。
+
+从 0.1.1 升级保留原协议归属、规则范围与顺序，同名出站不会自动合并。修改出站适用范围时需要重新输入凭据。共享 DNS 输入框会同时替换两个内核的默认服务器，保留 Xray 分域规则。内核专用选项见各标签下的设置。
 
 ### Xray
 
@@ -106,7 +122,7 @@ REALITY 可搭配 TCP、gRPC 或 XHTTP。Vision 仅适用于 VLESS TCP 的 TLS �
 
 ### 内核与面板
 
-- Xray 和 sing-box 可分别检查稳定版，选择或输入版本号安装，留空则使用最新稳定版。安装时校验 GitHub 发布文件的 SHA-256、程序版本和当前配置。切换会短暂中断该内核的连接，可回退至上一个版本。
+- 打开设置会自动获取可安装的稳定版本，在下拉框选择后确认安装。请求失败可重试。安装时校验 GitHub 发布文件的 SHA-256、程序版本和当前配置。切换会短暂中断该内核的连接，可回退至上一个版本。
 - 从 v0.1.0 升级时，需要先通过安装包更新到带有 `poly-server supervise` 的 systemd 服务。单独运行 `poly-server serve` 时无法通过网页升级面板。
 - 面板 OTA 更新 Poly 服务程序和内嵌网页，保留已选内核、命令行脚本和 systemd 服务文件。切换时会重启面板与节点，需要重新登录。试启动前备份数据库到 `/var/lib/poly/poly.db.before-ota`。新版启动失败或无法恢复已启用的节点时，守护进程尝试恢复旧程序和数据库。手动回退程序会沿用当前数据。
 
@@ -115,6 +131,6 @@ REALITY 可搭配 TCP、gRPC 或 XHTTP。Vision 仅适用于 VLESS TCP 的 TLS �
 - 程序位于 `/usr/local/lib/poly`，管理命令位于 `/usr/local/bin/poly`。
 - 数据目录下的 `packages/` 存放下载的程序和数据库，`managed.json` 和 `panel.json` 记录版本选择与更新状态。
 - 服务定义位于 `/etc/systemd/system/poly.service`。
-- `/var/lib/poly/admin.json` 保存密码哈希和面板参数，`poly.db` 保存节点与证书。启用内核时同目录包含生成的原生配置，直接修改会被覆盖。
+- `/var/lib/poly/admin.json` 保存密码哈希和面板参数，`poly.db` 保存节点和网页导入的证书，`certificates.json` 保存命令行证书及私钥。启用内核时同目录包含生成的原生配置，直接修改会被覆盖。
 - 认证密钥及证书私钥保存在受服务账户权限保护的文件中。备份前停止服务，复制整个数据目录并保留权限，随后重新启动。
 - 配置更新时只重启相关内核；同一内核下其他节点会短暂重连。异常退出可在设置页尝试重新启动。面板重启时会尝试恢复已启用的节点。

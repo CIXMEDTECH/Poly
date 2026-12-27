@@ -42,7 +42,6 @@ import {
 import QR from "qrcode";
 import {
   api,
-  core,
   tls,
   udp,
   local,
@@ -63,7 +62,7 @@ const subtitles = [
   "服务器状态与实时网络活动",
   "管理协议、端口与连接信息",
   "管理监听、路由、出站、负载均衡与 DNS",
-  "管理节点使用的 TLS 证书",
+  "统一管理面板与节点使用的 TLS 证书",
   "最近 100 条面板操作与运行事件",
   "面板信息与内核管理",
 ];
@@ -142,7 +141,7 @@ function Login({ on }: { on: (s: State) => void }) {
           {busy ? "正在验证" : "登录"} <ArrowRight />
         </button>
         <small>
-          <LockKeyhole /> 单管理员 · Poly v0.1.1
+          <LockKeyhole /> 单管理员 · Poly v0.1.2
         </small>
       </form>
     </div>
@@ -256,7 +255,7 @@ function Kernels({ state }: { state: State }) {
             <small>
               {
                 state.Config.Nodes.filter(
-                  (n) => core(n.Protocol) === k && n.Enabled,
+                  (n) => state.Config.Assignment[n.Protocol] === k && n.Enabled,
                 ).length
               }{" "}
               个已启用节点
@@ -284,7 +283,7 @@ function App() {
           matchMedia("(prefers-color-scheme: dark)").matches),
     ),
     [menu, open] = useState(false);
-  const [boxMode, switchCore] = useState(false);
+
   const [networkTab, setNetworkTab] = useState(0);
   const [dialog, modal] = useState(""),
     [node, edit] = useState(blank),
@@ -354,7 +353,7 @@ function App() {
   if (!s) return <Login on={update} />;
   const { Config: c, Stats: m } = s;
   const count = c.Nodes.filter(
-    (n) => n.Enabled && s.Cores[core(n.Protocol)] === "运行中",
+    (n) => n.Enabled && s.Cores[c.Assignment[n.Protocol]] === "运行中",
   ).length;
   const filtered = c.Nodes.filter((n) =>
     [
@@ -397,7 +396,12 @@ function App() {
         const n = node.ID
           ? resp.Config.Nodes.find((n) => n.ID === node.ID)
           : resp.Config.Nodes.at(-1);
-        if (n?.Enabled) await output(n);
+        if (
+          n?.Enabled &&
+          n.Protocol !== "tunnel" &&
+          (n.Address || resp.AutoAddress || n.Cert || local(n.Protocol))
+        )
+          await output(n);
       }
     } catch (e) {
       fail((e as Error).message);
@@ -416,10 +420,15 @@ function App() {
       c.Nodes.filter(
         (v) =>
           v.Enabled &&
-          (["shadowsocks", "ss2022"].includes(proto) ||
-            ["shadowsocks", "ss2022"].includes(v.Protocol) ||
+          (["shadowsocks", "ss2022", "tunnel"].includes(proto) ||
+            ["shadowsocks", "ss2022", "tunnel"].includes(v.Protocol) ||
             udp(proto) === udp(v.Protocol)),
-      ).map((v) => v.Port),
+      ).flatMap((v) =>
+        Array.from(
+          { length: (v.PortEnd || v.Port) - v.Port + 1 },
+          (_, i) => v.Port + i,
+        ),
+      ),
     );
     if (!udp(proto)) {
       const panel = new URL(s!.Panel);
@@ -437,7 +446,7 @@ function App() {
       ...blank,
       Port: suggestedPort(blank.Protocol),
       Cert: c.Certs[0]?.ID || "",
-      Enabled: !!c.Certs.length,
+      Enabled: true,
     };
     edit(n || fresh);
     show("node");
@@ -468,7 +477,7 @@ function App() {
   }
   const p = node.Protocol;
   function patch(part: Partial<Node>) {
-    edit({ ...node, ...part });
+    edit((prev) => ({ ...prev, ...part }));
   }
   const confirm = (title: string, description: string, fn: () => void) => (
     <>
@@ -537,8 +546,8 @@ function App() {
               <div className="grow">
                 <b>{n.Name}</b>
                 <small>
-                  {core(n.Protocol)} ·{" "}
-                  {n.Enabled ? s.Cores[core(n.Protocol)] : "已停用"}
+                  {c.Assignment[n.Protocol]} ·{" "}
+                  {n.Enabled ? s.Cores[c.Assignment[n.Protocol]] : "已停用"}
                 </small>
                 {s.Report?.Stats?.Inbound?.[n.ID] && (
                   <small>
@@ -549,7 +558,17 @@ function App() {
               </div>
               <span className="tag">{protocols[n.Protocol]}</span>
               <span className="mono">
-                {n.Port} / {n.Transport.toUpperCase()}
+                {n.Port}
+                {n.PortEnd ? "–" + n.PortEnd : ""} / {n.Transport.toUpperCase()}
+                {n.Protocol === "tunnel" && (
+                  <>
+                    {" "}
+                    → {n.Destination}:{n.DestinationPort}
+                    {n.PortEnd
+                      ? "–" + (n.DestinationPort! + n.PortEnd - n.Port)
+                      : ""}
+                  </>
+                )}
                 {n.Security === "reality"
                   ? " · REALITY"
                   : n.Cert
@@ -557,9 +576,11 @@ function App() {
                     : ""}
               </span>
               <div className="actions">
-                <button title="导出" onClick={() => output(n)}>
-                  <QrCode />
-                </button>
+                {n.Protocol !== "tunnel" && (
+                  <button title="导出" onClick={() => output(n)}>
+                    <QrCode />
+                  </button>
+                )}
                 <button title="编辑" onClick={() => editor(n)}>
                   <SquarePen />
                 </button>
@@ -721,8 +742,6 @@ function App() {
           {page <= 1 && list}
           {page === 2 && (
             <NetworkEditor
-              boxMode={boxMode}
-              switchCore={switchCore}
               tab={networkTab}
               go={setNetworkTab}
               key={c.Revision}
@@ -733,7 +752,11 @@ function App() {
           )}
           {page === 3 && (
             <section className="panel">
-              <h3>节点证书</h3>
+              <h3>证书库</h3>
+              <p>
+                面板 HTTPS · {c.Certs.find((t) => t.Panel)?.Domain || "未启用"}
+                。更换面板域名后，已签发的自动证书仍独立续期。
+              </p>
               {c.Certs.length === 0 && (
                 <div className="empty">
                   <div className="badge">
@@ -755,22 +778,39 @@ function App() {
                 <div className="row" key={t.ID}>
                   <ShieldCheck />
                   <div className="grow">
-                    <b>{t.Domain}</b>
+                    <b>{t.Domain}</b>{" "}
+                    {t.Panel && <span className="tag">面板使用中</span>}
+                    <small>
+                      {t.Auto
+                        ? "Let’s Encrypt · 自动续期"
+                        : t.Managed
+                          ? "命令行导入 · 手动更新"
+                          : "网页导入 · 手动更新"}
+                    </small>
                     <small>
                       {new Date(t.Expires).toLocaleDateString()} 到期 ·{" "}
-                      {c.Nodes.filter((n) => n.Cert === t.ID).length} 个节点
+                      {c.Nodes.filter((n) => n.Cert === t.ID)
+                        .map((n) => n.Name)
+                        .join("、") || "未关联节点"}
                     </small>
                   </div>
+                  {!t.Managed && (
+                    <button
+                      onClick={() => {
+                        fill(t);
+                        show("cert");
+                      }}
+                    >
+                      替换
+                    </button>
+                  )}
                   <button
-                    onClick={() => {
-                      fill(t);
-                      show("cert");
-                    }}
-                  >
-                    替换
-                  </button>
-                  <button
-                    title="删除证书"
+                    disabled={t.Panel || c.Nodes.some((n) => n.Cert === t.ID)}
+                    title={
+                      t.Panel || c.Nodes.some((n) => n.Cert === t.ID)
+                        ? "请先解除面板或节点引用"
+                        : "删除证书"
+                    }
                     onClick={() => {
                       fill(t);
                       show("remove");
@@ -809,7 +849,8 @@ function App() {
                     主机名: m.Host,
                     运行环境: m.OS,
                     面板版本: "v" + s.Version,
-                    监听地址: s.Panel,
+                    面板地址: s.Panel,
+                    默认连接地址: s.AutoAddress || "尚未获取",
                   }).map(([k, v]) => (
                     <div key={k} className="row">
                       {k}
@@ -827,6 +868,12 @@ function App() {
                 </section>
                 <Kernels state={s} />
               </div>
+              <Assignments
+                key={c.Revision}
+                state={s}
+                busy={busy}
+                apply={(Assignment) => change("assign", { Assignment })}
+              />
               <Updates
                 data={s.Maintenance}
                 refresh={async () => update(await api("state"))}
@@ -867,7 +914,10 @@ function App() {
             }}
           >
             <h2>{node.ID ? "编辑" : "新建"}节点</h2>
-            <p>自动选择 {core(p)} 内核</p>
+            <p>
+              由 {c.Assignment[p]} 管理
+              {p === "tunnel" ? " · dokodemo-door" : ""}
+            </p>
             <label>协议</label>
             <div className="protocols">
               {Object.entries(protocols).map(([key, name]) => (
@@ -890,7 +940,7 @@ function App() {
                             : node.Port,
                         Secret: "",
                         Transport: "tcp",
-                        Enabled: !tls(key) || !!c.Certs.length,
+                        Enabled: node.Enabled,
                         Cert: tls(key) ? c.Certs[0]?.ID || "" : "",
                       });
                   }}
@@ -909,8 +959,14 @@ function App() {
                 />
               </label>
               <label>
-                端口 ·{" "}
-                {udp(p) ? "UDP" : !local(p) && !tls(p) ? "TCP + UDP" : "TCP"}
+                {p === "tunnel" ? "监听起始端口" : "端口 · "}
+                {p === "tunnel"
+                  ? ""
+                  : udp(p)
+                    ? "UDP"
+                    : !local(p) && !tls(p)
+                      ? "TCP + UDP"
+                      : "TCP"}
                 <input
                   required
                   type="number"
@@ -921,25 +977,19 @@ function App() {
                 />
               </label>
             </div>
-            <NodeOptions node={node} config={c} patch={patch} />
-            <label className="check">
-              <input
-                type="checkbox"
-                checked={node.Enabled}
-                onChange={(e) => patch({ Enabled: e.target.checked })}
-              />
-              保存后启用
-            </label>
+            <NodeOptions
+              key={p}
+              node={node}
+              config={c}
+              autoAddress={s.AutoAddress}
+              patch={patch}
+            />
             <footer>
               <button type="button" onClick={() => show("")}>
                 取消
               </button>
               <button className="primary" disabled={busy}>
-                {busy
-                  ? "正在校验…"
-                  : node.Enabled
-                    ? "保存并启用"
-                    : "保存为停用"}
+                {busy ? "正在校验…" : "保存"}
               </button>
             </footer>
           </form>
@@ -1046,3 +1096,68 @@ function App() {
   );
 }
 createRoot(document.getElementById("root")!).render(<App />);
+
+function Assignments({
+  state,
+  busy,
+  apply,
+}: {
+  state: State;
+  busy: boolean;
+  apply: (v: Record<string, string>) => void;
+}) {
+  const { Assignment, Nodes } = state.Config;
+  const [draft, setDraft] = useState(Assignment);
+  const modified = Object.keys(draft).filter((p) => draft[p] !== Assignment[p]);
+  const affected = Nodes.filter((n) => modified.includes(n.Protocol));
+  return (
+    <section className="panel assignments">
+      <h3>协议分配</h3>
+      <p>
+        每种入站协议由一个内核运行。修改将一起迁移该协议的所有节点。若有参数或路由不兼容，全部保留原配置。
+      </p>
+      <div className="assigngrid">
+        {Object.entries(protocols).map(([p, name]) => {
+          const choices = state.Choices[p] || [];
+          return (
+            <label key={p}>
+              {name} · {Nodes.filter((n) => n.Protocol === p).length} 个节点
+              <select
+                aria-label={name + " 内核"}
+                disabled={busy || choices.length < 2}
+                value={draft[p]}
+                onChange={(e) => setDraft({ ...draft, [p]: e.target.value })}
+              >
+                {choices.map((k) => (
+                  <option
+                    key={k}
+                    value={k}
+                    disabled={state.Cores[k] === "未安装"}
+                  >
+                    {k === "xray" ? "Xray" : k}
+                    {state.Cores[k] === "未安装" ? " · 未安装" : ""}
+                  </option>
+                ))}
+              </select>
+            </label>
+          );
+        })}
+      </div>
+      <footer>
+        {affected.length > 0 && (
+          <p>
+            将迁移 {affected.map((n) => n.Name).join("、")}
+            。相关内核会短暂重启。
+          </p>
+        )}
+        <button
+          className="primary"
+          disabled={busy || !modified.length}
+          onClick={() => apply(draft)}
+        >
+          检查并应用分配
+        </button>
+      </footer>
+    </section>
+  );
+}
