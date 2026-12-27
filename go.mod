@@ -1,4 +1,4 @@
-module github.com/cidmex/Poly
+module github.com/CIXMEDTECH/Poly
 
 go 1.26.4
 

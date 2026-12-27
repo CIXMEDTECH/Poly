@@ -9,7 +9,7 @@ cat > build/mockbin/curl <<'MOCK'
 set -eu
 for arg in "$@"; do
  case "$arg" in
-  https://github.com/cidmex/Poly/releases/download/*)
+  https://github.com/CIXMEDTECH/Poly/releases/download/*)
     cp "$LOCAL_ASSETS/${arg##*/}" "${!#}"
     exit 0;;
  esac

@@ -20,7 +20,7 @@ flock -n 9 || die '已有安装任务正在运行'
 tmp=$(mktemp -d)
 trap 'rm -rf -- "$tmp"' EXIT
 cd "$tmp"
-repo=https://github.com/cidmex/Poly/releases
+repo=https://github.com/CIXMEDTECH/Poly/releases
 if [[ $tag == latest ]]; then
  url=$(curl --proto '=https' -fsSL -o /dev/null -w '%{url_effective}' "$repo/latest")
  tag=${url##*/}

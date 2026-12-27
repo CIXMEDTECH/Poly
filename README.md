@@ -7,7 +7,7 @@
 适用 Debian / Ubuntu、systemd、AMD64 或 ARM64。仓库的 main 分支和第一个 GitHub Release 上线后，在服务器的 root Bash 执行以下命令。
 
 ```bash
-bash <(curl -fsSL https://raw.githubusercontent.com/cidmex/Poly/main/install.sh)
+bash <(curl -fsSL https://raw.githubusercontent.com/CIXMEDTECH/Poly/main/install.sh)
 ```
 
 指定版本时在末尾加 `v0.1.0`。命令行主菜单为 `poly`。面板和内核按发布清单下载并核对 SHA-256，下载失败不会替换当前版本。首次安装会创建独立的 poly 系统账户，打印管理员 admin 的随机密码。
