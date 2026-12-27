@@ -1,0 +1,1090 @@
+import { useState, useEffect, useRef, FormEvent } from "react";
+import { createRoot } from "react-dom/client";
+import {
+  LayoutGrid,
+  Boxes,
+  Globe2,
+  ShieldCheck,
+  ScrollText,
+  Settings,
+  LogOut,
+  Moon,
+  Sun,
+  Plus,
+  ArrowRight,
+  Menu,
+  X,
+  Search,
+  Copy,
+  Trash2,
+  SquarePen,
+  QrCode,
+  ArrowDownLeft,
+  ArrowUpRight,
+  Cpu,
+  MemoryStick,
+  HardDrive,
+  Activity,
+  Server,
+  ChevronRight,
+  LockKeyhole,
+  Eye,
+  EyeOff,
+  Check,
+  RefreshCw,
+  Terminal,
+  Upload,
+  Layers3,
+  Network,
+  Radio,
+  Monitor,
+} from "lucide-react";
+import QR from "qrcode";
+import {
+  api,
+  core,
+  tls,
+  udp,
+  local,
+  share,
+  protocols,
+  Node,
+  Cert,
+  Stats,
+  State,
+} from "./data";
+import "./style.css";
+const pages = ["概览", "节点", "网络", "证书", "日志", "设置"],
+  icons = [LayoutGrid, Boxes, Globe2, ShieldCheck, ScrollText, Settings];
+const subtitles = [
+  "服务器状态与实时网络活动",
+  "管理协议、端口与连接信息",
+  "设置节点默认地址与监听范围",
+  "管理节点使用的 TLS 证书",
+  "最近 100 条面板操作与运行事件",
+  "面板信息与内核管理",
+];
+const blank: Node = {
+  ID: "",
+  Name: "",
+  Protocol: "vless",
+  Secret: "",
+  Cert: "",
+  Port: 443,
+  Enabled: true,
+  Transport: "tcp",
+  Path: "/",
+};
+const emptyCert: Cert = { ID: "", Domain: "", PEM: "", Key: "", Expires: "" };
+function Logo() {
+  return (
+    <div className="logo">
+      <img src="/poly.svg" alt="" />
+      Poly
+    </div>
+  );
+}
+function Login({ on }: { on: (s: State) => void }) {
+  const [err, error] = useState(""),
+    [show, toggle] = useState(false),
+    [busy, wait] = useState(false);
+  async function login(e: FormEvent<HTMLFormElement>) {
+    e.preventDefault();
+    wait(true);
+    try {
+      on(await api("login", Object.fromEntries(new FormData(e.currentTarget))));
+    } catch (e) {
+      error(String((e as Error).message));
+    } finally {
+      wait(false);
+    }
+  }
+  return (
+    <div className="login">
+      <form onSubmit={login} className="panel">
+        <Logo />
+        <h1>登录面板</h1>
+        <p>使用服务器上的管理员凭据登录</p>
+        <label>
+          账号
+          <input
+            name="Username"
+            defaultValue="admin"
+            autoComplete="username"
+            required
+          />
+        </label>
+        <label>
+          密码
+          <div className="relative">
+            <input
+              autoFocus
+              name="Password"
+              type={show ? "text" : "password"}
+              placeholder="输入管理员密码"
+              autoComplete="current-password"
+              required
+            />
+            <button
+              type="button"
+              aria-label="显示或隐藏密码"
+              onClick={() => toggle(!show)}
+            >
+              {show ? <EyeOff /> : <Eye />}
+            </button>
+          </div>
+        </label>
+        {err && <p className="error">{err}</p>}
+        <button disabled={busy} className="primary wide">
+          {busy ? "正在验证" : "登录"} <ArrowRight />
+        </button>
+        <small>
+          <LockKeyhole /> 单管理员 · Poly v0.1.0
+        </small>
+      </form>
+    </div>
+  );
+}
+function human(n?: number) {
+  if (n == null) return "—";
+  let i = 0;
+  while (n >= 1024 && i < 3) {
+    n /= 1024;
+    i++;
+  }
+  return n.toFixed(i ? 1 : 0) + " " + ["B", "KB", "MB", "GB"][i] + "/s";
+}
+function Chart({ samples }: { samples: Stats[] }) {
+  const tail = samples.at(-1),
+    max =
+      Math.max(1024, ...samples.flatMap((s) => [s.Rx || 0, s.Tx || 0])) * 1.12;
+  return (
+    <section className="panel chart">
+      <header>
+        <h3>网络速率</h3>
+        <small>
+          <i className="dot" />每 3 秒刷新
+        </small>
+      </header>
+      <div className="speeds">
+        <span>
+          <ArrowDownLeft />
+          下载 <b>{human(tail?.Rx)}</b>
+        </span>
+        <span>
+          <ArrowUpRight />
+          上传 <b>{human(tail?.Tx)}</b>
+        </span>
+      </div>
+      <div className="graph">
+        {[1, 0.75, 0.5, 0.25, 0].map((x) => (
+          <small key={x}>{human(x * max)}</small>
+        ))}
+        {tail?.Rx == null ? (
+          <span className="center">
+            {tail?.OS.startsWith("linux")
+              ? "等待网络采样"
+              : "网络采样仅在 Linux 服务器提供"}
+          </span>
+        ) : (
+          <svg viewBox="0 0 600 150" preserveAspectRatio="none">
+            {(["Rx", "Tx"] as const).map((k, i) => {
+              const points = samples
+                .map((s, j) =>
+                  [
+                    ((40 - samples.length + j) * 600) / 39,
+                    150 - (146 * (s[k] || 0)) / max,
+                  ].join(","),
+                )
+                .join(" ");
+              const color = i ? "#14b8a6" : "#7460fc";
+              return (
+                <g key={k}>
+                  <defs>
+                    <linearGradient id={k} x1="0" x2="0" y1="0" y2="1">
+                      <stop stopColor={color} stopOpacity=".23" />
+                      <stop offset="1" stopColor={color} stopOpacity="0" />
+                    </linearGradient>
+                  </defs>
+                  <polygon
+                    points={
+                      points +
+                      " 600,150 " +
+                      ((40 - samples.length) * 600) / 39 +
+                      ",150"
+                    }
+                    fill={"url(#" + k + ")"}
+                  />
+                  <polyline
+                    points={points}
+                    stroke={color}
+                    strokeWidth="2.5"
+                    vectorEffect="non-scaling-stroke"
+                    fill="none"
+                    strokeLinejoin="round"
+                  />
+                </g>
+              );
+            })}
+          </svg>
+        )}
+      </div>
+      <div className="axis">
+        <span>2 分钟前</span>
+        <span>1 分钟前</span>
+        <span>现在</span>
+      </div>
+    </section>
+  );
+}
+function Kernels({ state }: { state: State }) {
+  return (
+    <section className="panel kernels">
+      <h3>内核状态</h3>
+      {Object.entries(state.Cores).map(([k, s]) => (
+        <div className="row" key={k}>
+          <div className={"badge " + (k === "xray" ? "" : "mint")}>
+            {k === "xray" ? <Layers3 /> : <Boxes />}
+          </div>
+          <div>
+            <b>{k === "xray" ? "Xray" : k}</b>
+            <small>
+              {
+                state.Config.Nodes.filter(
+                  (n) => core(n.Protocol) === k && n.Enabled,
+                ).length
+              }{" "}
+              个已启用节点
+            </small>
+          </div>
+          <span
+            className={
+              "status " + (s === "运行中" ? "on" : s === "异常" ? "bad" : "")
+            }
+          >
+            {s}
+          </span>
+        </div>
+      ))}
+      <p className="hint">按需启动内核，停用最后一个节点后自动停止。</p>
+    </section>
+  );
+}
+function App() {
+  const [s, set] = useState<State | null>(),
+    [page, go] = useState(0),
+    [dark, theme] = useState(
+      localStorage.theme === "dark" ||
+        (!localStorage.theme &&
+          matchMedia("(prefers-color-scheme: dark)").matches),
+    ),
+    [menu, open] = useState(false);
+  const [dialog, modal] = useState(""),
+    [node, edit] = useState(blank),
+    [cert, fill] = useState(emptyCert),
+    [query, search] = useState(""),
+    [error, fail] = useState(""),
+    [busy, wait] = useState(false),
+    [toast, tell] = useState(""),
+    [link, exported] = useState(""),
+    [qr, image] = useState(""),
+    [online, connect] = useState(true),
+    [samples, history] = useState<Stats[]>([]);
+  const ref = useRef<HTMLDialogElement>(null);
+  function update(data: State) {
+    set((prev) =>
+      prev && prev.Config.Revision > data.Config.Revision ? prev : data,
+    );
+    connect(true);
+    history((h) =>
+      h.at(-1)?.Time === data.Stats.Time ? h : [...h, data.Stats].slice(-40),
+    );
+  }
+  useEffect(() => {
+    document.documentElement.dataset.theme = dark ? "dark" : "light";
+    localStorage.theme = dark ? "dark" : "light";
+  }, [dark]);
+  useEffect(() => {
+    const expire = () => {
+      set(null);
+      modal("");
+      edit(blank);
+      fill(emptyCert);
+      fail("");
+      history([]);
+      exported("");
+      image("");
+    };
+    window.addEventListener("expired", expire);
+    api("state").then(update).catch(expire);
+    return () => window.removeEventListener("expired", expire);
+  }, []);
+  useEffect(() => {
+    if (!s) return;
+    const timer = setInterval(() => {
+      if (!document.hidden && !busy && !dialog)
+        api("state")
+          .then(update)
+          .catch(() => connect(false));
+    }, 3000);
+    return () => clearInterval(timer);
+  }, [!!s, busy, dialog]);
+  useEffect(() => {
+    if (!toast) return;
+    const t = setTimeout(() => tell(""), 2600);
+    return () => clearTimeout(t);
+  }, [toast]);
+  useEffect(() => {
+    if (dialog) ref.current?.showModal();
+    else ref.current?.close();
+  }, [dialog]);
+  if (s === undefined)
+    return (
+      <div className="login">
+        <Logo />
+      </div>
+    );
+  if (!s) return <Login on={update} />;
+  const { Config: c, Stats: m } = s;
+  const count = c.Nodes.filter(
+    (n) => n.Enabled && s.Cores[core(n.Protocol)] === "运行中",
+  ).length;
+  const filtered = c.Nodes.filter((n) =>
+    [n.Name, protocols[n.Protocol], n.Port]
+      .join(" ")
+      .toLowerCase()
+      .includes(query.toLowerCase()),
+  );
+  function show(name: string) {
+    fail("");
+    modal(name);
+  }
+  function nav(i: number) {
+    show("");
+    go(i);
+    open(false);
+    search("");
+    window.scrollTo(0, 0);
+  }
+  async function change(Action: string, body: object = {}, next = false) {
+    wait(true);
+    fail("");
+    try {
+      const resp: State = await api("change", {
+        Revision: c.Revision,
+        Action,
+        ...body,
+      });
+      update(resp);
+      show("");
+      tell("已保存");
+      if (next) {
+        const n = node.ID
+          ? resp.Config.Nodes.find((n) => n.ID === node.ID)
+          : resp.Config.Nodes.at(-1);
+        if (n?.Enabled) await output(n);
+      }
+    } catch (e) {
+      fail((e as Error).message);
+    } finally {
+      wait(false);
+    }
+  }
+  function suggestedPort(proto: string) {
+    let port = local(proto) ? 1080 : 443;
+    const blocked = new Set(
+      c.Nodes.filter(
+        (v) =>
+          v.Enabled &&
+          ((!tls(proto) && !local(proto)) ||
+            (!tls(v.Protocol) && !local(v.Protocol)) ||
+            udp(proto) === udp(v.Protocol)),
+      ).map((v) => v.Port),
+    );
+    if (!udp(proto)) blocked.add(Number(new URL(s!.Panel).port));
+    while (blocked.has(port)) port = port === 443 ? 8443 : port + 1;
+    return port;
+  }
+  function editor(n?: Node) {
+    const fresh = {
+      ...blank,
+      Port: suggestedPort(blank.Protocol),
+      Cert: c.Certs[0]?.ID || "",
+      Enabled: !!c.Certs.length,
+    };
+    edit(n || fresh);
+    show("node");
+  }
+  async function output(n: Node) {
+    try {
+      const v = await api("export", { ID: n.ID });
+      const text = share(v.Node, v.Host);
+      exported(text);
+      image(
+        local(n.Protocol)
+          ? ""
+          : await QR.toDataURL(text, { width: 320, margin: 2 }),
+      );
+      edit(n);
+      show("share");
+    } catch (e) {
+      fail((e as Error).message);
+    }
+  }
+  function add() {
+    return (
+      <button className="primary" onClick={() => editor()}>
+        <Plus />
+        新建节点
+      </button>
+    );
+  }
+  const p = node.Protocol;
+  function patch(part: Partial<Node>) {
+    edit({ ...node, ...part });
+  }
+  const confirm = (title: string, description: string, fn: () => void) => (
+    <>
+      <h2>{title}</h2>
+      <p>{description}</p>
+      <footer>
+        <button type="button" onClick={() => show("")}>
+          取消
+        </button>
+        <button disabled={busy} className="danger" onClick={fn}>
+          确认删除
+        </button>
+      </footer>
+    </>
+  );
+  const list = (
+    <section className="panel list">
+      <header>
+        <h3>
+          {page ? "全部节点" : "节点概览"} <em>{c.Nodes.length}</em>
+        </h3>
+        {page ? (
+          <div className="search">
+            <Search />
+            <input
+              placeholder="搜索名称、协议、端口"
+              value={query}
+              onChange={(e) => search(e.target.value)}
+            />
+          </div>
+        ) : (
+          <button className="ghost" onClick={() => nav(1)}>
+            查看全部
+            <ChevronRight />
+          </button>
+        )}
+      </header>
+      {filtered.length === 0 ? (
+        <div className="empty">
+          <div className="badge">
+            <Network />
+          </div>
+          <h3>{query ? "未找到匹配的节点" : "创建第一个节点"}</h3>
+          <p>
+            {query
+              ? "请尝试其他关键词"
+              : "选择协议，Poly 会自动生成认证信息并匹配内核。"}
+          </p>
+          {!query && (
+            <button onClick={() => editor()}>
+              <Plus />
+              新建节点
+            </button>
+          )}
+        </div>
+      ) : (
+        <div className="table">
+          {filtered.slice(0, page ? undefined : 5).map((n) => (
+            <div className="entry" key={n.ID}>
+              <button
+                className={"switch " + (n.Enabled ? "active" : "")}
+                aria-label={n.Enabled ? "停用" : "启用"}
+                disabled={busy}
+                onClick={() => change("toggle", { ID: n.ID })}
+              />
+              <div className="grow">
+                <b>{n.Name}</b>
+                <small>
+                  {core(n.Protocol)} ·{" "}
+                  {n.Enabled ? s.Cores[core(n.Protocol)] : "已停用"}
+                </small>
+              </div>
+              <span className="tag">{protocols[n.Protocol]}</span>
+              <span className="mono">
+                {n.Port} / {n.Transport.toUpperCase()}
+                {n.Cert ? " · TLS" : ""}
+              </span>
+              <div className="actions">
+                <button title="导出" onClick={() => output(n)}>
+                  <QrCode />
+                </button>
+                <button title="编辑" onClick={() => editor(n)}>
+                  <SquarePen />
+                </button>
+                <button
+                  title="删除"
+                  onClick={() => {
+                    edit(n);
+                    show("delete");
+                  }}
+                >
+                  <Trash2 />
+                </button>
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </section>
+  );
+  return (
+    <>
+      <div className="mobile">
+        <Logo />
+        <button onClick={() => open(!menu)} aria-label="打开导航">
+          <Menu />
+        </button>
+      </div>
+      {menu && <div className="backdrop" onClick={() => open(false)} />}
+      <aside className={menu ? "visible" : ""}>
+        <Logo />
+        <div className="section">工作区</div>
+        {pages.map((title, i) => {
+          const Icon = icons[i];
+          return (
+            <div key={title}>
+              {i === 4 && <div className="section">系统</div>}
+              <button
+                className={page === i ? "selected" : ""}
+                onClick={() => nav(i)}
+              >
+                <Icon />
+                {title}
+                {i === 1 && <em>{c.Nodes.length}</em>}
+              </button>
+            </div>
+          );
+        })}
+        <div className="bottom">
+          <button onClick={() => theme(!dark)}>
+            {dark ? <Sun /> : <Moon />}
+            {dark ? "浅色模式" : "深色模式"}
+          </button>
+          <div className="account">
+            <span>A</span>
+            <div>
+              <b>admin</b>
+              <small>Poly v{s.Version}</small>
+            </div>
+            <button
+              title="退出登录"
+              onClick={async () => {
+                try {
+                  await api("logout");
+                  location.reload();
+                } catch {
+                  fail("退出失败，请检查连接");
+                }
+              }}
+            >
+              <LogOut />
+            </button>
+          </div>
+        </div>
+      </aside>
+      <main>
+        <div className="wrap">
+          <div className="top">
+            <div>
+              <h1>{pages[page]}</h1>
+              <p>{subtitles[page]}</p>
+            </div>
+            {page <= 1 ? (
+              add()
+            ) : page === 3 ? (
+              <button
+                className="primary"
+                onClick={() => {
+                  fill(emptyCert);
+                  show("cert");
+                }}
+              >
+                <Upload />
+                导入证书
+              </button>
+            ) : (
+              <div className="server">
+                <Server />
+                {m.Host}
+              </div>
+            )}
+          </div>
+          {!online && <p className="error">连接已中断，正在重试…</p>}
+          {error && !dialog && (
+            <p className="error">
+              {error}
+              <button className="ghost" onClick={() => fail("")}>
+                <X />
+              </button>
+            </p>
+          )}
+          {page === 0 && (
+            <>
+              <div className="metrics">
+                {[m.CPU, m.Memory, m.Disk, count].map((val, i) => {
+                  const Icon = [Cpu, MemoryStick, HardDrive, Radio][i];
+                  return (
+                    <div key={i} className="panel stat">
+                      <header>
+                        {
+                          [
+                            "CPU 使用率",
+                            "内存使用率",
+                            "磁盘占用",
+                            "运行中节点",
+                          ][i]
+                        }
+                        <Icon />
+                      </header>
+                      <strong>
+                        {val == null ? "—" : i === 3 ? val : val.toFixed(1)}
+                        <small>
+                          {i === 3
+                            ? " / " + c.Nodes.length
+                            : val != null
+                              ? " %"
+                              : ""}
+                        </small>
+                      </strong>
+                      <div className="bar">
+                        <i
+                          style={{
+                            width:
+                              (i === 3
+                                ? (count / Math.max(c.Nodes.length, 1)) * 100
+                                : val || 0) + "%",
+                          }}
+                        />
+                      </div>
+                    </div>
+                  );
+                })}
+              </div>
+              <div className="pair">
+                <Chart samples={samples} />
+                <Kernels state={s} />
+              </div>
+            </>
+          )}
+          {page <= 1 && list}
+          {page === 2 && (
+            <form
+              className="panel form"
+              key={c.Revision}
+              onSubmit={(e) => {
+                e.preventDefault();
+                change(
+                  "network",
+                  Object.fromEntries(new FormData(e.currentTarget)),
+                );
+              }}
+            >
+              <h3>
+                <Globe2 />
+                基础网络
+              </h3>
+              <label>
+                服务器地址
+                <input
+                  name="Address"
+                  placeholder="域名或公网 IP"
+                  defaultValue={c.Address}
+                />
+              </label>
+              <p>用于导出 Shadowsocks 节点。TLS 节点使用证书对应的域名。</p>
+              <label>
+                默认监听 IP
+                <input required name="Listen" defaultValue={c.Listen} />
+              </label>
+              <p>
+                0.0.0.0 监听全部 IPv4 接口。HTTP、SOCKS5 和 Mixed
+                固定仅限本机。修改后会重新应用受影响的节点。
+              </p>
+              <footer>
+                <button disabled={busy} className="primary">
+                  <Check />
+                  保存网络设置
+                </button>
+              </footer>
+            </form>
+          )}
+          {page === 3 && (
+            <section className="panel">
+              <h3>节点证书</h3>
+              {c.Certs.length === 0 && (
+                <div className="empty">
+                  <div className="badge">
+                    <ShieldCheck />
+                  </div>
+                  <h3>还没有证书</h3>
+                  <p>导入 PEM 证书链和对应私钥，可在多个节点间复用。</p>
+                  <button
+                    onClick={() => {
+                      fill(emptyCert);
+                      show("cert");
+                    }}
+                  >
+                    导入证书
+                  </button>
+                </div>
+              )}
+              {c.Certs.map((t) => (
+                <div className="row" key={t.ID}>
+                  <ShieldCheck />
+                  <div className="grow">
+                    <b>{t.Domain}</b>
+                    <small>
+                      {new Date(t.Expires).toLocaleDateString()} 到期 ·{" "}
+                      {c.Nodes.filter((n) => n.Cert === t.ID).length} 个节点
+                    </small>
+                  </div>
+                  <button
+                    onClick={() => {
+                      fill(t);
+                      show("cert");
+                    }}
+                  >
+                    替换
+                  </button>
+                  <button
+                    title="删除证书"
+                    onClick={() => {
+                      fill(t);
+                      show("remove");
+                    }}
+                  >
+                    <Trash2 />
+                  </button>
+                </div>
+              ))}
+            </section>
+          )}
+          {page === 4 && (
+            <section className="panel">
+              <h3>
+                <Activity />
+                操作记录
+              </h3>
+              {s.Events.map((v, i) => (
+                <div className="row log" key={i}>
+                  <small>{new Date(v.Time).toLocaleString()}</small>
+                  {v.Message}
+                </div>
+              ))}
+            </section>
+          )}
+          {page === 5 && (
+            <div className="pair">
+              <section className="panel">
+                <h3>
+                  <Monitor />
+                  服务器信息
+                </h3>
+                {Object.entries({
+                  主机名: m.Host,
+                  运行环境: m.OS,
+                  面板版本: "v" + s.Version,
+                  监听地址: s.Panel,
+                }).map(([k, v]) => (
+                  <div key={k} className="row">
+                    {k}
+                    <b>{v}</b>
+                  </div>
+                ))}
+                <p className="hint">
+                  <Terminal />
+                  在服务器输入 poly 可重置密码、修改端口或配置 HTTPS。
+                </p>
+                <button disabled={busy} onClick={() => change("retry")}>
+                  <RefreshCw />
+                  重新检查并启动异常内核
+                </button>
+              </section>
+              <Kernels state={s} />
+            </div>
+          )}
+        </div>
+      </main>
+      <dialog
+        ref={ref}
+        onCancel={(e) => {
+          e.preventDefault();
+          if (!busy) show("");
+        }}
+      >
+        <button
+          className="close ghost"
+          disabled={busy}
+          aria-label="关闭"
+          onClick={() => show("")}
+        >
+          <X />
+        </button>
+        {dialog === "node" && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              change("save", { Node: node, ID: node.ID }, true);
+            }}
+          >
+            <h2>{node.ID ? "编辑" : "新建"}节点</h2>
+            <p>自动选择 {core(p)} 内核</p>
+            <label>协议</label>
+            <div className="protocols">
+              {Object.entries(protocols).map(([key, name]) => (
+                <button
+                  type="button"
+                  key={key}
+                  className={key === p ? "picked" : ""}
+                  onClick={() => {
+                    if (key !== p)
+                      patch({
+                        Protocol: key,
+                        Port:
+                          !node.ID && node.Port === suggestedPort(p)
+                            ? suggestedPort(key)
+                            : node.Port,
+                        Secret: "",
+                        Transport: "tcp",
+                        Enabled: !tls(key) || !!c.Certs.length,
+                        Cert: tls(key) ? c.Certs[0]?.ID || "" : "",
+                      });
+                  }}
+                >
+                  {name}
+                </button>
+              ))}
+            </div>
+            <div className="fields">
+              <label>
+                节点名称
+                <input
+                  placeholder="自动命名"
+                  value={node.Name}
+                  onChange={(e) => patch({ Name: e.target.value })}
+                />
+              </label>
+              <label>
+                端口 ·{" "}
+                {udp(p) ? "UDP" : !local(p) && !tls(p) ? "TCP + UDP" : "TCP"}
+                <input
+                  required
+                  type="number"
+                  min="1"
+                  max="65535"
+                  value={node.Port || ""}
+                  onChange={(e) => patch({ Port: +e.target.value })}
+                />
+              </label>
+            </div>
+            {tls(p) ? (
+              <>
+                <label>
+                  TLS 证书
+                  <select
+                    value={node.Cert}
+                    onChange={(e) => patch({ Cert: e.target.value })}
+                  >
+                    <option value="">暂不选择</option>
+                    {c.Certs.map((t) => (
+                      <option key={t.ID} value={t.ID}>
+                        {t.Domain} · {new Date(t.Expires).toLocaleDateString()}
+                      </option>
+                    ))}
+                  </select>
+                </label>
+                {!node.Cert && (
+                  <p className="hint">
+                    启用前需在「证书」导入 PEM 文件。现在可以先保存为停用节点。
+                  </p>
+                )}
+              </>
+            ) : (
+              <p className="hint">
+                {local(p)
+                  ? "仅监听 127.0.0.1，用户名为 poly。"
+                  : (p === "ss2022"
+                      ? "2022-blake3-aes-128-gcm"
+                      : "aes-128-gcm") +
+                    " · " +
+                    (c.Address || "请先在网络页面填写服务器地址")}
+              </p>
+            )}
+            <details>
+              <summary>高级设置</summary>
+              {core(p) === "xray" && (
+                <label>
+                  传输方式
+                  <select
+                    value={node.Transport}
+                    onChange={(e) => patch({ Transport: e.target.value })}
+                  >
+                    <option value="tcp">TCP</option>
+                    <option value="ws">WebSocket</option>
+                  </select>
+                </label>
+              )}
+              {node.Transport === "ws" && (
+                <label>
+                  路径
+                  <input
+                    value={node.Path}
+                    onChange={(e) => patch({ Path: e.target.value })}
+                  />
+                </label>
+              )}
+              <label>
+                {["vless", "vmess"].includes(p) ? "UUID" : "密码或密钥"}
+                <input
+                  type="password"
+                  autoComplete="new-password"
+                  placeholder={
+                    node.ID &&
+                    c.Nodes.find((n) => n.ID === node.ID)?.Protocol === p
+                      ? "留空保持不变"
+                      : "留空自动生成"
+                  }
+                  value={node.Secret}
+                  onChange={(e) => patch({ Secret: e.target.value })}
+                />
+              </label>
+            </details>
+            <label className="check">
+              <input
+                type="checkbox"
+                checked={node.Enabled}
+                onChange={(e) => patch({ Enabled: e.target.checked })}
+              />
+              保存后启用
+            </label>
+            <footer>
+              <button type="button" onClick={() => show("")}>
+                取消
+              </button>
+              <button className="primary" disabled={busy}>
+                {busy
+                  ? "正在校验…"
+                  : node.Enabled
+                    ? "保存并启用"
+                    : "保存为停用"}
+              </button>
+            </footer>
+          </form>
+        )}
+        {dialog === "cert" && (
+          <form
+            onSubmit={(e) => {
+              e.preventDefault();
+              change("certificate", { Cert: cert, ID: cert.ID });
+            }}
+          >
+            <h2>{cert.ID ? "替换" : "导入"}证书</h2>
+            <label>
+              节点域名
+              <input
+                required
+                readOnly={!!cert.ID}
+                placeholder="example.com"
+                value={cert.Domain}
+                onChange={(e) => fill({ ...cert, Domain: e.target.value })}
+              />
+            </label>
+            {(["PEM", "Key"] as const).map((k) => (
+              <label key={k}>
+                {k === "PEM" ? "完整证书链" : "私钥"} · PEM
+                <input
+                  type="file"
+                  accept=".pem,.crt,.key,.cer"
+                  onChange={async (e) => {
+                    const f = e.target.files?.[0];
+                    if (f) {
+                      const text = await f.text();
+                      fill((v) => ({ ...v, [k]: text }));
+                    }
+                  }}
+                />
+                <textarea
+                  required
+                  placeholder="选择文件或粘贴内容"
+                  rows={4}
+                  value={cert[k]}
+                  onChange={(e) => fill({ ...cert, [k]: e.target.value })}
+                />
+              </label>
+            ))}
+            <footer>
+              <button disabled={busy} className="primary">
+                验证并保存
+              </button>
+            </footer>
+          </form>
+        )}
+        {dialog === "delete" &&
+          confirm("删除节点", "将移除 " + node.Name + " 及其认证配置。", () =>
+            change("delete", { ID: node.ID }),
+          )}
+        {dialog === "remove" &&
+          confirm("删除证书", "将移除 " + cert.Domain + " 的证书和私钥。", () =>
+            change("removeCert", { ID: cert.ID }),
+          )}
+        {dialog === "share" && (
+          <>
+            <h2>导出节点</h2>
+            <p>
+              {node.Name} · {node.Enabled ? "已启用" : "已停用"}
+            </p>
+            {qr && <img className="qr" src={qr} alt="节点二维码" />}
+            <textarea
+              rows={4}
+              readOnly
+              value={link}
+              onFocus={(e) => e.currentTarget.select()}
+            />
+            <button
+              className="primary wide"
+              onClick={async () => {
+                try {
+                  await navigator.clipboard.writeText(link);
+                  show("");
+                  tell("已复制");
+                } catch {
+                  fail("请选中文本并手动复制");
+                }
+              }}
+            >
+              <Copy />
+              复制{qr ? "链接" : "参数"}
+            </button>
+          </>
+        )}
+        {error && dialog && (
+          <p role="alert" className="error">
+            {error}
+          </p>
+        )}
+      </dialog>
+      {toast && !dialog && (
+        <div className="toast">
+          <Check />
+          {toast}
+        </div>
+      )}
+    </>
+  );
+}
+createRoot(document.getElementById("root")!).render(<App />);

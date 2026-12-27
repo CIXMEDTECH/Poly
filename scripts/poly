@@ -1,0 +1,73 @@
+#!/usr/bin/env bash
+set -euo pipefail
+[[ $EUID == 0 ]] || { echo '请使用 sudo poly'; exit 1; }
+base=/usr/local/lib/poly
+state=/var/lib/poly
+server() { runuser -u poly -- env POLY_DATA="$state" "$base/poly-server" "$@"; }
+configure() {
+  server "$@" || return 1
+  systemctl restart poly
+}
+panel_tls() {
+  local tmp
+  tmp=$(mktemp -d /run/poly-https.XXXXXXXX)
+  trap 'rm -rf -- "$tmp"' EXIT
+  install -m 400 -o poly -- "$1" "$tmp/chain"
+  install -m 400 -o poly -- "$2" "$tmp/key"
+  chmod 711 "$tmp"
+  configure https "$tmp/chain" "$tmp/key"
+  rm -rf -- "$tmp"; trap - EXIT
+}
+menu() {
+  while true; do
+    echo
+    printf '\033[1;35m  Poly  v%s\033[0m    %s\n' "$(server version)" "$(systemctl is-active poly || true)"
+    cat <<'MENU'
+  ───────────────────────────────
+   1. 查看面板设置     2. 重置密码
+   3. 修改面板端口     4. 配置 HTTPS
+   5. 修改监听 IP      6. 恢复本机 HTTP
+   7. 启动             8. 停止
+   9. 重启            10. 运行状态
+  11. 最近日志        12. 更新 Poly
+  13. 卸载             0. 退出
+MENU
+    read -rp '请选择 [0-13]：' choice || return 0
+    case "$choice" in
+      0) return 0;;
+      1) "$0" info || true;;
+      2) "$0" reset || true;;
+      3) read -rp '新端口：' port; "$0" port "$port" || true;;
+      4) read -rep '证书链路径：' cert; read -rep '私钥路径：' key; "$0" https "$cert" "$key" || true;;
+      5) read -rp '监听 IP（非本机地址需启用 HTTPS）：' ip; "$0" bind "$ip" || true;;
+      6) "$0" local || true;;
+      7) "$0" start || true;;
+      8) "$0" stop || true;;
+      9) "$0" restart || true;;
+      10) "$0" status || true;;
+      11) "$0" logs || true;;
+      12) "$0" update; return;;
+      13) "$0" uninstall; return;;
+      *) echo '请输入菜单编号';;
+    esac
+  done
+}
+case "${1:-menu}" in
+ menu) menu;;
+ info|version) server "$1";;
+ port|bind) configure "$1" "${2:?请提供新值}";;
+ https) panel_tls "${2:?需要证书链}" "${3:?需要私钥}";;
+ reset|local) configure "$1";;
+ start|stop|restart|status) systemctl --no-pager "$1" poly;;
+ logs) journalctl -u poly -n 80 --no-pager;;
+ update) exec bash "$base/install.sh" "${2:-latest}";;
+ uninstall)
+  read -rp '停止并卸载 Poly，保留 /var/lib/poly 数据，输入 poly 确认：' yes
+  [[ $yes == poly ]] || exit 0
+  systemctl disable --now poly
+  rm -f /etc/systemd/system/poly.service /usr/local/bin/poly
+  rm -rf -- "$base"
+  systemctl daemon-reload
+  echo '已卸载，原数据及服务账户已保留。';;
+ *) echo 'poly [info|version|port|bind|https|reset|local|start|stop|restart|status|logs|update|uninstall]';exit 2;;
+esac

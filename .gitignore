@@ -1,0 +1,8 @@
+web/node_modules/
+web/dist/
+data/
+build/
+.DS_Store
+*.log
+__pycache__/
+poly-server

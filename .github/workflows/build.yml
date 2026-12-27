@@ -1,0 +1,44 @@
+name: Build Poly
+on:
+  push:
+    branches: [main]
+    tags: ['v*']
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: [self-hosted, linux]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: npm
+          cache-dependency-path: web/package-lock.json
+      - name: Compile UI and verify exporters
+        run: |
+          npm ci --prefix web
+          npm run build --prefix web
+          node --experimental-strip-types --test web/test/*.mjs
+      - name: Test and vet
+        run: |
+          bash -n install.sh
+          bash -n scripts/poly
+          bash -n scripts/package.sh
+          go vet ./...
+          go test -race ./...
+      - name: Build both architectures and pin official core hashes
+        run: scripts/package.sh
+        env:
+          GH_TOKEN: ${{ github.token }}
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Poly-linux
+          path: build/poly-linux-*.tar.gz*
+          if-no-files-found: error
