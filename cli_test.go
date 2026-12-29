@@ -165,3 +165,55 @@ func TestCLIUpgrade(t *testing.T) {
 		t.Fatal("newer service overwritten", err)
 	}
 }
+
+func TestCLIAssignmentRoundTrip(t *testing.T) {
+	a := testApp(t)
+	for _, k := range cores {
+		if err := os.WriteFile(filepath.Join(a.eng.bin, k), []byte("#!/bin/sh\nexit 0\n"), 0700); err != nil {
+			t.Fatal(err)
+		}
+	}
+	dir, err := os.MkdirTemp("/tmp", "poly-assign-")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer os.RemoveAll(dir)
+	l, err := listenControl(dir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go a.acceptControl(l)
+	run := func(input string, args ...string) string {
+		t.Helper()
+		var out bytes.Buffer
+		if err := runCLI(dir, append([]string{"nodes"}, args...), strings.NewReader(input), &out); err != nil {
+			t.Fatal(err)
+		}
+		return out.String()
+	}
+	out := run("7\n1\n2\ny\n7\n1\n\n0\n")
+	for _, want := range []string{"已保存并核实 · vless  xray → sing-box", "vless · 当前 sing-box", "vless 仍使用 sing-box"} {
+		if !strings.Contains(out, want) {
+			t.Fatalf("missing %q in %s", want, out)
+		}
+	}
+	run("vmess\n2\ny\n", "assign")
+	run("1\n1\nn\n", "assign")
+	if !strings.Contains(run("tuic\n", "assign"), "仅支持 sing-box") {
+		t.Fatal("fixed protocol")
+	}
+	if !strings.Contains(run("", "cores"), "vless         sing-box") {
+		t.Fatal("missing mapping")
+	}
+	a.mu.Lock()
+	defer a.mu.Unlock()
+	e, saved, err := openEngine(a.eng.dir, a.eng.bin)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer e.close()
+	if saved.Revision != 2 || saved.core("vless") != "sing-box" || saved.core("vmess") != "sing-box" {
+		t.Fatal("assignment was reset", saved.Assignment)
+	}
+}

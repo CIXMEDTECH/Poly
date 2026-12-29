@@ -17,6 +17,7 @@ import (
 type controlReply struct {
 	Error, Address, Web string
 	Config              *Config
+	Cores               map[string]string
 	Port                int
 	Node                *Node
 }
@@ -116,9 +117,10 @@ func (a *app) control(q request, out *controlReply) error {
 		out.Web, err = a.webMode(q.ID)
 	case "list":
 		c := a.redacted()
+		out.Cores = a.coreStates()
 		c.Assignment = map[string]string{}
 		for p := range protocols {
-			c.Assignment[p] = c.core(p)
+			c.Assignment[p] = a.c.core(p)
 		}
 		out.Config = &Config{Revision: c.Revision, Nodes: c.Nodes, Certs: c.Certs, Listen: c.Listen, Address: c.Address, Assignment: c.Assignment}
 		out.Address = a.address()

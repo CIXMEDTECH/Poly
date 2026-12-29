@@ -95,7 +95,12 @@ func (a *app) view() M {
 	if c.Network.monitored() && a.eng.running["xray"].alive() {
 		report = c.Network.report()
 	}
-	status := M{}
+	status := a.coreStates()
+	return M{"AutoAddress": a.address(), "Choices": choices, "Maintenance": a.maintenanceView(), "Report": report, "Config": c, "Cores": status, "Version": version, "Events": a.events, "Panel": a.settings.url(), "Stats": a.stats.sample()}
+}
+func (a *app) coreStates() map[string]string {
+	c := a.c
+	status := map[string]string{}
 	for _, k := range cores {
 		state := "未安装"
 		if a.eng.installed(k) {
@@ -108,7 +113,7 @@ func (a *app) view() M {
 		}
 		status[k] = state
 	}
-	return M{"AutoAddress": a.address(), "Choices": choices, "Maintenance": a.maintenanceView(), "Report": report, "Config": c, "Cores": status, "Version": version, "Events": a.events, "Panel": a.settings.url(), "Stats": a.stats.sample()}
+	return status
 }
 func mergeOutbounds(next, previous []Outbound) []Outbound {
 	next = slices.Clone(next)

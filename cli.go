@@ -15,6 +15,7 @@ import (
 )
 
 type console struct {
+	color    bool
 	dir      string
 	input    *bufio.Scanner
 	output   io.Writer
@@ -41,7 +42,7 @@ func (c *console) ask(label, def string) string {
 	if def != "" {
 		fmt.Fprintf(c.output, " [%s]", printable(def))
 	}
-	fmt.Fprint(c.output, " › ")
+	fmt.Fprint(c.output, c.paint("36", " › "))
 	if !c.input.Scan() {
 		c.err = c.input.Err()
 		if c.err == nil {
@@ -63,11 +64,16 @@ func (c *console) choose(label, def string, items []string) string {
 	if c.err != nil {
 		return def
 	}
+	c.heading(label)
 	for i, s := range items {
-		fmt.Fprintf(c.output, "  %d. %s\n", i+1, printable(s))
+		mark := " "
+		if s == def {
+			mark = c.paint("32", "●")
+		}
+		fmt.Fprintf(c.output, " %s %d  %s\n", mark, i+1, printable(s))
 	}
 	for c.err == nil {
-		v := c.ask(label, def)
+		v := c.ask("选择编号或名称", def)
 		if n, e := strconv.Atoi(v); e == nil && n >= 1 && n <= len(items) {
 			return items[n-1]
 		}
@@ -123,8 +129,12 @@ func runCLI(dir string, args []string, in io.Reader, out io.Writer) error {
 	if f, ok := in.(*os.File); ok && term.IsTerminal(int(f.Fd())) {
 		c.terminal = f
 	}
+	if f, ok := out.(*os.File); ok {
+		_, plain := os.LookupEnv("NO_COLOR")
+		c.color = term.IsTerminal(int(f.Fd())) && !plain && os.Getenv("TERM") != "dumb"
+	}
 	if len(args) > 2 {
-		return errors.New("用法 poly nodes [list|add|edit|toggle|delete|export|address|assign] 或 poly web [status|on|off]")
+		return errors.New("用法 poly nodes [list|add|edit|toggle|delete|export|address|cores|assign] 或 poly web [status|on|off]")
 	}
 	if args[0] == "web" {
 		action := "status"
@@ -142,27 +152,21 @@ func runCLI(dir string, args []string, in io.Reader, out io.Writer) error {
 		if err != nil {
 			return err
 		}
-		if r.Config == nil {
+		if r.Config == nil || r.Cores == nil {
 			return errors.New("请检查服务与命令行版本")
 		}
 		cfg := *r.Config
-		fmt.Fprintf(out, "\nPoly · %d 个节点 · 默认监听 %s · 连接地址 %s\n", len(cfg.Nodes), cfg.Listen, fallback(r.Address, "自动检测中"))
-		for i, n := range cfg.Nodes {
-			status := "停用"
-			if n.Enabled {
-				status = "启用"
-			}
-			ports := strconv.Itoa(n.Port)
-			if n.lastPort() != n.Port {
-				ports += "-" + strconv.Itoa(n.lastPort())
-			}
-			fmt.Fprintf(out, "%2d  %-10s %-11s %s  %-9s %s\n", i+1, n.Protocol, ports, status, cfg.core(n.Protocol), printable(n.Name))
+		if len(args) == 1 || !oneOf(args[1], "assign", "cores", "add", "address") {
+			c.overview(r)
 		}
 		action := ""
 		if len(args) == 2 {
 			action = args[1]
 		} else {
-			fmt.Fprintln(out, "1 新建   2 修改   3 启停   4 删除   5 导出\n6 默认地址   7 协议归属   8 刷新   0 返回")
+			c.heading("节点操作")
+			fmt.Fprintln(out, "  1 新建节点    2 修改节点    3 启用 / 停用\n  4 删除节点    5 导出配置")
+			c.heading("网络与内核")
+			fmt.Fprintln(out, "  6 默认地址    7 协议与内核\n  8 刷新列表    0 返回上级")
 			action = map[string]string{"1": "add", "2": "edit", "3": "toggle", "4": "delete", "5": "export", "6": "address", "7": "assign", "8": "list", "0": "exit"}[c.ask("请选择", "0")]
 			if c.err == io.EOF || c.err == cancelled || action == "exit" && c.err == nil {
 				return nil
@@ -171,8 +175,15 @@ func runCLI(dir string, args []string, in io.Reader, out io.Writer) error {
 				return c.err
 			}
 		}
-		if action != "list" {
-			fmt.Fprintln(out, "回车接受默认值，- 清空可选项，q 取消")
+		if action == "" && len(args) == 1 {
+			fmt.Fprintln(out, "请输入 0–8 的菜单编号")
+			continue
+		}
+		if title := actionTitles[action]; title != "" && action != "list" {
+			c.heading("Poly / " + title)
+		}
+		if oneOf(action, "add", "edit", "address") {
+			fmt.Fprintln(out, "回车采用括号内的值    - 清空可选项    q 取消")
 		}
 		err = c.operation(action, cfg)
 		if c.err != nil {
@@ -190,7 +201,7 @@ func runCLI(dir string, args []string, in io.Reader, out io.Writer) error {
 			return err
 		}
 		if err != nil {
-			fmt.Fprintln(out, printable(err.Error()))
+			fmt.Fprintln(out, c.paint("31", "操作失败 · "+printable(err.Error())))
 		}
 	}
 }
@@ -207,22 +218,29 @@ func (c *console) operation(action string, cfg Config) error {
 		q.Action = "network"
 		q.Listen = c.ask("全局监听 IP", cfg.Listen)
 		q.Address = c.ask("客户端地址（空值自动检测）", cfg.Address)
+		confirm = "保存默认地址"
+		fmt.Fprintf(c.output, "监听 %s → %s\n连接 %s → %s\n", cfg.Listen, printable(q.Listen), fallback(cfg.Address, "自动"), printable(fallback(q.Address, "自动")))
+	case "cores":
+		c.protocolTable(cfg)
+		return nil
 	case "assign":
-		p := c.choose("协议", "vless", protocolOrder)
-		q.Assignment = cfg.Assignment
-		q.Assignment[p] = c.choose("选择管理此协议全部节点的内核", cfg.core(p), supportedCores(p))
+		return c.assign(cfg)
 	case "add", "edit", "toggle", "delete", "export":
 		if action != "add" {
 			if len(cfg.Nodes) == 0 {
 				return errors.New("请先新建节点")
 			}
-			idx := c.number("节点编号", 1, 1, len(cfg.Nodes))
+			idx := c.number("节点编号（0 返回）", 0, 0, len(cfg.Nodes))
+			if idx == 0 {
+				return cancelled
+			}
 			if c.err != nil {
 				return c.err
 			}
 			q.Node = cfg.Nodes[idx-1]
 			q.ID = q.Node.ID
 			name := printable(q.Node.Name)
+			c.heading(fmt.Sprintf("%s · %s · %s · 端口 %d", name, q.Node.Protocol, cfg.core(q.Node.Protocol), q.Node.Port))
 			switch action {
 			case "delete":
 				confirm = "永久删除 " + name
@@ -235,7 +253,7 @@ func (c *console) operation(action string, cfg Config) error {
 				if q.Node.Protocol == "tunnel" {
 					return errors.New("端口中转无需客户端配置")
 				}
-				if c.ask("在终端显示 "+name+" 的客户端凭据？输入 y 确认", "N") != "y" || c.err != nil {
+				if !c.confirm("在终端显示 " + name + " 的客户端凭据") {
 					return cancelled
 				}
 				r, err := localRequest(c.dir, q)
@@ -255,35 +273,60 @@ func (c *console) operation(action string, cfg Config) error {
 			if c.err != nil {
 				return c.err
 			}
+			confirm = actionTitles[action] + " " + printable(fallback(q.Node.Name, q.Node.Protocol))
+			c.heading("确认配置")
 			state := "保持停用"
 			if q.Node.Enabled {
 				state = "启用"
 			}
-			fmt.Fprintf(c.output, "%s · %s · %s:%d · %s\n", q.Node.Protocol, cfg.core(q.Node.Protocol), printable(q.Node.listen(cfg)), q.Node.Port, state)
+			n := q.Node
+			fmt.Fprintf(c.output, "%s · %s · %s\n", n.Protocol, cfg.core(n.Protocol), state)
+			fmt.Fprintf(c.output, "监听  %s  端口 %d", printable(n.listen(cfg)), n.Port)
+			if n.PortEnd > 0 {
+				fmt.Fprintf(c.output, "–%d", n.PortEnd)
+			}
+			fmt.Fprintln(c.output)
+			if n.Protocol == "tunnel" {
+				fmt.Fprintf(c.output, "转发  %s → %s  起始端口 %d\n", n.Transport, printable(n.Destination), n.DestinationPort)
+			} else if streamProtocol(n.Protocol) {
+				fmt.Fprintf(c.output, "传输  %s · %s  %s\n", n.Transport, n.Security, n.Flow)
+				if n.Security == "reality" {
+					fmt.Fprintf(c.output, "SNI   %s → %s\n", printable(n.SNI), printable(n.Target))
+				}
+			}
+			if n.needsCert() {
+				if cert := cfg.certificate(n.Cert); cert != nil {
+					fmt.Fprintln(c.output, "证书 ", cert.Domain)
+				}
+			}
+			if n.Secret != "" && n.ID != "" {
+				fmt.Fprintln(c.output, "客户端凭据将更新，请重新导出配置。")
+			}
 		}
 	default:
-		return errors.New("可用操作 list / add / edit / toggle / delete / export / address / assign")
+		return errors.New("可用操作 list / add / edit / toggle / delete / export / address / cores / assign")
 	}
-	if c.ask(confirm+"？输入 y 确认", "N") != "y" || c.err != nil {
+	if !c.confirm(confirm) {
 		return cancelled
 	}
 	if _, err := localRequest(c.dir, q); err != nil {
 		return err
 	}
-	fmt.Fprintln(c.output, "操作完成")
+	c.success(confirm + " · 已生效")
 	return nil
 }
 
 func (c *console) node(q *request, cfg Config) error {
 	n := &q.Node
 	if n.ID == "" {
-		n.Protocol = c.choose("协议", "vless", protocolOrder)
+		n.Protocol = c.selectProtocol(cfg, "vless")
 		n.Enabled = true
 	}
 	if c.err != nil {
 		return c.err
 	}
 	p := n.Protocol
+	c.heading(p + " · " + cfg.core(p) + " / 基本设置")
 	n.Name = c.ask("节点名称（可自动命名）", n.Name)
 	for c.err == nil {
 		if n.Port == 0 {

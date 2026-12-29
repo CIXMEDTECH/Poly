@@ -116,6 +116,7 @@ automatic() {
 }
 uninstall() {
   local choice confirm
+  section "卸载 Poly"
   printf '  %s1%s  卸载程序，保留数据、证书和服务账户\n' "$cyan" "$reset"
   printf '  %s2%s  彻底卸载，删除所有节点、密码、Poly 证书及服务账户\n' "$red" "$reset"
   read -rp '请选择 [1/2，回车取消]：' choice || return 0
@@ -142,52 +143,92 @@ uninstall() {
   if [[ $choice == 2 ]]; then ok 'Poly 程序、数据、证书与服务账户已删除。'
   else ok '已卸载程序，数据、证书与服务账户已保留。'; fi
 }
+section() { printf '\n  %s── %s ──%s\n' "$cyan" "$1" "$reset"; }
+confirm() {
+  local answer
+  read -rp "$1 [y/N] › " answer || return 1
+  [[ $answer == [yY] || $answer == yes ]]
+}
+web_menu() {
+  local choice
+  section '网页面板开关'
+  server web status || warn '无法读取网页状态，请检查后台服务'
+  printf '  1  开启网页，沿用已配置的地址和 HTTPS 设置\n  2  关闭网页和 API，节点继续运行\n  0  返回\n'
+  read -rp '请选择 [0] › ' choice || return 0
+  case "$choice" in
+    1) "$0" web on;;
+    2) "$0" web off;;
+    0|q|'') return 0;;
+    *) warn '请输入 0、1 或 2';;
+  esac
+}
+https_menu() {
+  local choice domain cert key
+  section 'HTTPS 与证书'
+  server info
+  printf '  1  自动申请并续期\n  2  导入本地证书和私钥\n  0  返回\n'
+  read -rp '请选择 [0] › ' choice || return 0
+  case "$choice" in
+    1)
+      warn "自动申请将同意 Let's Encrypt 服务条款。请将域名解析到本机并放行 TCP 80。"
+      warn '默认绑定将改为公网 IPv4，网页开关状态保留。'
+      read -rp '证书域名（回车取消） › ' domain || return 0
+      if [[ -n $domain && $domain != q ]]; then "$0" https "$domain"; fi;;
+    2)
+      read -rep '证书链路径（回车取消） › ' cert || return 0
+      [[ -n $cert && $cert != q ]] || return 0
+      read -rep '私钥路径（回车取消） › ' key || return 0
+      if [[ -n $key && $key != q ]]; then "$0" https "$cert" "$key"; fi;;
+    0|q|'') return 0;;
+    *) warn '请输入 0、1 或 2';;
+  esac
+}
 menu() {
-  local choice status color domain cert key port ip
+  local choice status color label web value cmd
   while true; do
     status=$(systemctl is-active poly || true)
-    color=$red
-    if [[ $status == active ]]; then color=$green; fi
-    printf '\n  %sPoly  v%s%s    %s%s%s\n' "$cyan" "$(server current)" "$reset" "$color" "$status" "$reset"
-    printf '  %s────────────────────────────────────%s\n' "$cyan" "$reset"
-    printf '  %s 1%s  面板信息        %s 2%s  重置密码\n' "$cyan" "$reset" "$cyan" "$reset"
-    printf '  %s 3%s  修改端口        %s 4%s  配置 HTTPS\n' "$cyan" "$reset" "$cyan" "$reset"
-    printf '  %s 5%s  修改监听 IP     %s 6%s  恢复本机 HTTP\n' "$cyan" "$reset" "$cyan" "$reset"
-    printf '  %s 7%s  启动服务        %s 8%s  停止服务\n' "$green" "$reset" "$yellow" "$reset"
-    printf '  %s 9%s  重启服务        %s10%s  运行状态\n' "$yellow" "$reset" "$cyan" "$reset"
-    printf '  %s11%s  最近日志        %s12%s  更新 Poly\n' "$cyan" "$reset" "$green" "$reset"
-    printf '  %s13  卸载 Poly%s       %s14%s  节点管理\n' "$red" "$reset" "$cyan" "$reset"
-    printf '  %s15  网页面板开关%s    %s 0%s  退出\n\n' "$cyan" "$reset" "$cyan" "$reset"
-    read -rp '请选择 [0-15]：' choice || return 0
+    web='网页不可用'
+    color=$yellow
+    case "$status" in
+      active) label='服务运行中'; color=$green
+              web=$(server web status 2>/dev/null) || web='网页状态未知';;
+      inactive) label='服务已停止';;
+      failed) label='服务异常，请检查日志'; color=$red;;
+      *) label="服务状态 $status";;
+    esac
+    printf '\n  %sPoly  v%s%s    %s%s%s\n  %s\n' "$cyan" "$(server current)" "$reset" "$color" "$label" "$reset" "$web"
+    section '节点与协议'
+    printf '  14  节点管理         16  协议与内核\n'
+    section '网页与账户'
+    printf '   1  面板信息          2  重置密码\n   3  网页端口          4  HTTPS 与证书\n   5  网页监听 IP       6  恢复本机 HTTP\n  15  网页面板开关（不影响节点）\n'
+    section '后台服务 · 包含所有节点'
+    printf '   7  启动服务          8  停止服务\n   9  重启服务         10  运行状态\n  11  最近日志\n'
+    section '维护'
+    printf '  12  更新 Poly        %s13  卸载 Poly%s\n   0  退出\n\n' "$red" "$reset"
+    read -rp '选择编号 [0] › ' choice || return 0
     case "$choice" in
-      0) return 0;;
-      1) "$0" info || true;;
-      2) "$0" reset || true;;
-      3) read -rp '新端口：' port; "$0" port "$port" || true;;
-      4) warn "自动申请将同意 Let's Encrypt 服务条款，启用网页时，默认本机监听将开放公网 IPv4 HTTPS。"
-         warn '域名须解析到本机，保持 TCP 80 可用。如需公网访问网页，再放行面板端口。'
-         read -rp '输入面板域名自动申请并续期，或输入 m 手动导入（回车取消）：' domain
-         if [[ $domain == m ]]; then
-           read -rep '证书链路径：' cert; read -rep '私钥路径：' key
-           "$0" https "$cert" "$key" || true
-         elif [[ -n $domain ]]; then "$0" https "$domain" || true; fi;;
-      5) read -rp '监听 IP：' ip; "$0" bind "$ip" || true;;
-      6) "$0" local || true;;
-      7) "$0" start || true;;
-      8) "$0" stop || true;;
-      9) "$0" restart || true;;
+      0|q|'') return 0;;
+      1) section '面板信息'; "$0" info || true;;
+      2) if confirm '重置管理员密码并重启服务？'; then "$0" reset || true; fi;;
+      3|5)
+        section '网页监听设置'
+        server info || continue
+        if [[ $choice == 3 ]]; then cmd=port; label='新端口'; else cmd=bind; label='新监听 IP'; fi
+        read -rp "$label（回车取消） › " value || return 0
+        if [[ -n $value && $value != q ]] && confirm "应用 $value 并重启服务？"; then "$0" "$cmd" "$value" || true; fi;;
+      4) https_menu || true;;
+      6) if confirm '关闭网页 HTTPS，恢复本机 HTTP 并重启服务？'; then "$0" local || true; fi;;
+      7) "$0" start && ok '已启动后台服务' || warn '启动失败，请检查日志';;
+      8) if confirm '停止后台服务和所有节点？'; then "$0" stop && ok '服务已停止' || warn '停止失败'; fi;;
+      9) if confirm '重启服务将中断节点连接，继续？'; then "$0" restart && ok '服务已重启' || warn '重启失败'; fi;;
       10) "$0" status || true;;
       11) "$0" logs || true;;
-      12) "$0" update; return;;
+      12) if confirm '安装最新版本并重启服务？'; then "$0" update; return; fi;;
       13) "$0" uninstall; return;;
       14) "$0" nodes || true;;
-      15) "$0" web status || true
-          read -rp '1 开启网页  2 关闭网页（保留节点运行）  回车返回 › ' choice || return 0
-          case "$choice" in
-            1) "$0" web on || true;;
-            2) "$0" web off || true;;
-          esac;;
-      *) warn '请输入菜单编号';;
+      15) web_menu || true;;
+      16) "$0" nodes assign || true;;
+      *) warn '请输入菜单编号 0–16';;
     esac
   done
 }

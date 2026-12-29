@@ -143,7 +143,7 @@ function Login({ on }: { on: (s: State) => void }) {
           {busy ? "正在验证" : "登录"} <ArrowRight />
         </button>
         <small>
-          <LockKeyhole /> 单管理员 · Poly v0.1.3
+          <LockKeyhole /> 单管理员 · Poly v0.1.4
         </small>
       </form>
     </div>

@@ -17,7 +17,7 @@ for arg in "$@"; do
   *) tag=$arg;;
  esac
 done
-[[ $tag == latest || $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die '版本号示例 v0.1.3'
+[[ $tag == latest || $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die '版本号示例 v0.1.4'
 if ! command -v python3 >/dev/null || ! command -v runuser >/dev/null || ! command -v curl >/dev/null; then
  command -v apt-get >/dev/null || die '请先安装 python3、curl、util-linux'
  apt-get update && apt-get install -y python3 curl ca-certificates util-linux

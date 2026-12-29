@@ -1,10 +1,10 @@
-# Poly · v0.1.3
+# Poly · v0.1.4
 
 个人服务器的协议配置面板。每个节点独立保存凭据，按需启动 Xray 和 sing-box。单管理员，无订阅、用户中心和插件系统。
 
 ## 一键安装
 
-从旧版升级到 0.1.3 时，请用 `poly update v0.1.3` 完整安装一次，更新命令行和续期脚本。网页 OTA 只更新服务程序和内嵌网页。完整安装后，启动器会跳过不支持网页开关的旧服务版本，并清除早于 0.1.3 的待切换和回退记录。
+从旧版升级到 0.1.4 时，请用 `poly update v0.1.4` 完整安装一次，更新命令行和续期脚本。网页 OTA 只更新服务程序和内嵌网页。完整安装后，启动器会跳过不支持网页开关的旧服务版本，并清除早于 0.1.3 的待切换和回退记录。
 
 适用 Debian / Ubuntu、systemd、AMD64 或 ARM64。在服务器的 root Bash 执行以下命令。
 
@@ -12,7 +12,7 @@
 bash <(curl -fsSL https://raw.githubusercontent.com/CIXMEDTECH/Poly/main/install.sh)
 ```
 
-指定版本时在末尾加 `v0.1.3`。命令行主菜单为 `poly`。面板和内核按发布清单下载并核对 SHA-256，下载失败不会替换当前版本。首次安装会创建独立的 poly 系统账户，打印管理员 admin 的随机密码。
+指定版本时在末尾加 `v0.1.4`。命令行主菜单为 `poly`。面板和内核按发布清单下载并核对 SHA-256，下载失败不会替换当前版本。首次安装会创建独立的 poly 系统账户，打印管理员 admin 的随机密码。
 
 ### 纯命令行模式
 
@@ -20,7 +20,7 @@ bash <(curl -fsSL https://raw.githubusercontent.com/CIXMEDTECH/Poly/main/install
 
 已安装的服务器可执行 `poly web off`。这会关闭网页及其 API、使登录会话失效，保留节点、证书和自动续期。Poly 后台服务仍需运行。命令行通过服务账户的本地套接字管理配置，无需打开管理端口。用 `poly web status` 检查状态，`poly web on` 按已有的绑定地址和 HTTPS 设置重新开启。
 
-运行 `poly`，选 14 管理节点，选 15 切换网页。也可直接运行 `poly nodes`。按回车接受默认值，输入 `q` 取消，输入 `-` 清空可选项，端口输入 `r` 可重新随机。新节点确认保存后立即启用。编辑时保留原协议，客户端凭据留空沿用，输入 `*` 重新生成。导出会在终端显示客户端凭据，请注意终端记录。
+运行 `poly`，选 14 管理节点，选 15 切换网页，选 16 直接查看或切换协议内核。也可直接运行 `poly nodes`。按回车接受默认值，输入 `q` 取消，输入 `-` 清空可选项，端口输入 `r` 可重新随机。新节点确认保存后立即启用。编辑时保留原协议，客户端凭据留空沿用，输入 `*` 重新生成。导出会在终端显示客户端凭据，请注意终端记录。
 
 ### 本机网页
 
@@ -52,6 +52,7 @@ poly https panel.example.com
 | `poly nodes add` / `poly nodes edit` | 新建或修改节点，TLS 协议可选择已导入的证书 |
 | `poly nodes toggle` / `poly nodes delete` | 启停或删除节点 |
 | `poly nodes export` | 导出分享链接、WireGuard 配置或本机代理参数 |
+| `poly nodes cores` | 查看每种协议的当前内核、节点数及可切换的内核 |
 | `poly nodes address` / `poly nodes assign` | 设置默认地址或协议所属内核 |
 | `poly web on` / `poly web off` / `poly web status` | 开启、关闭或查看网页状态，不重启内核 |
 | `poly info` | 查看版本、账号和监听地址 |
@@ -64,12 +65,16 @@ poly https panel.example.com
 | `poly local` | 恢复仅本机 HTTP，保留当前端口 |
 | `poly start` / `poly stop` / `poly restart` | 管理面板及其子进程 |
 | `poly status` / `poly logs` | 查看 systemd 状态或最近 80 行日志 |
-| `poly update` / `poly update v0.1.3` | 安装最新或指定版本 |
+| `poly update` / `poly update v0.1.4` | 安装最新或指定版本 |
 | `poly uninstall` | 选择保留数据或彻底卸载，回车取消 |
 
 修改面板端口、绑定地址、密码或 HTTPS 设置会重启服务并中断现有连接。纯命令行模式下配置 HTTPS 不会自动开启网页，后续执行 `poly web on` 将使用配置好的监听地址。更换面板域名或切换到本机 HTTP 时，原证书继续独立续期，请保留对应域名解析和 TCP 80。若不再需要，先解除面板和节点引用，再从证书库移除。移除会停止 Poly 对该域名的续期，保留 Certbot 签发记录。手动导入的证书是文件快照，外部续签后需要重新导入。
 
 彻底卸载需输入 `DELETE Poly` 二次确认，会删除 `/var/lib/poly`、`/etc/poly-acme` 和服务账户。保留数据卸载后，重装会恢复原有自动续期设置。两种模式都保留系统 Certbot 和外部证书。
+
+### 查看和切换协议内核
+
+`poly nodes cores` 只读。运行 `poly nodes assign` 或在节点菜单选 7，输入协议名或编号，再选择目标内核。标有「固定」的协议只支持一种内核。确认前会列出原内核、目标内核和受影响的节点数。保存后命令行重新读取服务端配置，核对成功才提示「已保存并核实」。没有节点时也会保存选择，内核可保持待机，启用节点后才会运行。
 
 ## 配置节点
 

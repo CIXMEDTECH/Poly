@@ -17,7 +17,7 @@ done
 exec /usr/bin/curl "$@"
 MOCK
 chmod +x build/mockbin/curl
-sudo env PATH="$PWD/build/mockbin:$PATH" LOCAL_ASSETS="$PWD/build" bash install.sh v0.1.3
+sudo env PATH="$PWD/build/mockbin:$PATH" LOCAL_ASSETS="$PWD/build" bash install.sh v0.1.4
 sudo poly info
 curl -fsS --retry 5 --retry-connrefused http://127.0.0.1:20530/ | grep -q 'Poly'
 sudo poly port 20531
