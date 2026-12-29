@@ -129,6 +129,36 @@ func (s *panelState) accept(dir string) error {
 	return nil
 }
 
+// A full install upgrades the launcher too. Do not launch an older OTA
+// executable that would ignore web.disabled or lack the control socket.
+func (s *panelState) prepareService(dir string) error {
+	if s.Trial {
+		if err := s.recover(dir); err != nil {
+			return err
+		}
+	}
+	old := func(p packageInfo) bool { return p.Version != "" && newer("v0.1.3", p.Version) }
+	if old(s.Active) || old(s.Previous) || old(s.Pending) {
+		if old(s.Active) {
+			s.Active = packageInfo{Version: "v" + version}
+		}
+		if old(s.Previous) {
+			s.Previous = packageInfo{}
+		}
+		if old(s.Pending) {
+			s.Pending = packageInfo{}
+		}
+		s.Message = "已切换到支持命令行管理的服务版本"
+		if err := s.save(dir); err != nil {
+			return err
+		}
+	}
+	if s.Active.ID == "" {
+		s.Active.Version = "v" + version
+	}
+	return s.prepare(dir)
+}
+
 func supervise(dir string) error {
 	if os.Geteuid() == 0 {
 		return errors.New("请使用独立的 poly 服务账户")
@@ -145,10 +175,7 @@ func supervise(dir string) error {
 		if err != nil {
 			return err
 		}
-		if state.Active.ID == "" {
-			state.Active.Version = "v" + version
-		}
-		if err = state.prepare(dir); err != nil {
+		if err = state.prepareService(dir); err != nil {
 			return err
 		}
 		selected := state.Active

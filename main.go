@@ -61,6 +61,14 @@ func (s Settings) verify() error {
 	}
 	return nil
 }
+func showSettings(dir string, s Settings) {
+	fmt.Print("Poly v" + installedVersion(dir) + " ")
+	if webDisabled(dir) {
+		fmt.Println("纯命令行模式 · 网页面板已关闭")
+	} else {
+		fmt.Println(s.url(), "管理员 admin")
+	}
+}
 func admin(file string, args []string) (Settings, error) {
 	var s Settings
 	data, err := os.ReadFile(file)
@@ -90,10 +98,10 @@ func admin(file string, args []string) (Settings, error) {
 	var pwd string
 	switch cmd {
 	case "serve":
-		return s, s.verify()
+		return s, nil // Web settings are checked when the listener starts.
 	case "info":
-		fmt.Println("Poly v"+installedVersion(filepath.Dir(file)), s.url(), "管理员 admin")
-		fmt.Println("监听地址", s.Bind)
+		showSettings(dir, s)
+		fmt.Println("面板绑定设置", s.Bind, s.Port)
 		if s.AutoDomain != "" {
 			fmt.Println("自动续期域名", s.AutoDomain)
 		}
@@ -171,7 +179,7 @@ func admin(file string, args []string) (Settings, error) {
 	if err = s.verify(); err != nil {
 		return s, err
 	}
-	if cmd == "port" || cmd == "bind" || cmd == "init" {
+	if !webDisabled(dir) && oneOf(cmd, "port", "bind", "init") {
 		l, e := net.Listen("tcp", net.JoinHostPort(s.Bind, strconv.Itoa(s.Port)))
 		if e != nil {
 			return s, e
@@ -190,7 +198,7 @@ func admin(file string, args []string) (Settings, error) {
 	if err = os.Rename(file+".tmp", file); err != nil {
 		return s, err
 	}
-	fmt.Println("Poly v"+installedVersion(filepath.Dir(file)), s.url(), "管理员 admin")
+	showSettings(dir, s)
 	if pwd != "" {
 		fmt.Println("新密码", pwd)
 	}
@@ -223,6 +231,13 @@ func main() {
 	if e := os.MkdirAll(dir, 0700); e != nil {
 		log.Fatal(e)
 	}
+	if len(os.Args) > 1 && oneOf(os.Args[1], "web", "nodes") {
+		if err := runCLI(dir, os.Args[1:], os.Stdin, os.Stdout); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			os.Exit(1)
+		}
+		return
+	}
 	if len(os.Args) > 1 && os.Args[1] == "supervise" {
 		if err := supervise(dir); err != nil {
 			log.Fatal(err)
@@ -254,25 +269,11 @@ func main() {
 	if e != nil {
 		log.Fatal(e)
 	}
-	root, _ := fs.Sub(assets, "web/dist")
-	mux := http.NewServeMux()
-	mux.HandleFunc("/api/", a.api)
-	mux.Handle("/", http.FileServerFS(root))
-	srv := http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("X-Content-Type-Options", "nosniff")
-		w.Header().Set("X-Frame-Options", "DENY")
-		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
-		w.Header().Set("Referrer-Policy", "no-referrer")
-		mux.ServeHTTP(w, r)
-	}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 50 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32768}
-	l, e := net.Listen("tcp", net.JoinHostPort(s.Bind, strconv.Itoa(s.Port)))
-	if e != nil {
-		log.Fatal(e)
+	sock, err := listenControl(dir)
+	if err != nil {
+		log.Fatal(err)
 	}
-	if s.HTTPS {
-		pair, _ := tls.X509KeyPair(s.Cert, s.Key)
-		l = tls.NewListener(l, &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12})
-	}
+	defer sock.Close()
 	a.event("Poly v" + version + " 已启动")
 	for _, k := range cores {
 		one := c
@@ -301,10 +302,22 @@ func main() {
 	}
 	stop := make(chan os.Signal, 1)
 	signal.Notify(stop, os.Interrupt, syscall.SIGTERM)
-	go func() { <-stop; srv.Close() }()
+	a.mu.Lock()
+	var webErr error
+	if !webDisabled(dir) {
+		webErr = a.startWeb()
+		if webErr != nil {
+			a.event("网页启动失败，请用 poly 检查配置 · " + webErr.Error())
+		}
+	}
+	if a.web == nil {
+		log.Println("网页面板已关闭")
+	} else {
+		log.Println("Poly", s.url())
+	}
 	if os.Getenv("POLY_SUPERVISED") == "1" {
 		ready := os.NewFile(3, "readiness")
-		healthy := true
+		healthy := webErr == nil
 		for _, n := range c.Nodes {
 			if n.Enabled && !eng.running[c.core(n.Protocol)].alive() {
 				healthy = false
@@ -321,13 +334,59 @@ func main() {
 			a.panel.Trial = false
 			a.panel.Pending = packageInfo{}
 		}
-		a.restart = func() { time.Sleep(time.Second); srv.Close() }
+		a.restart = func() { time.Sleep(time.Second); stop <- syscall.SIGTERM }
 	}
+	a.mu.Unlock()
 	go a.detectAddress()
 	go a.scheduleGeo()
-	log.Println("Poly", s.url())
-	if err := srv.Serve(l); err != nil && !errors.Is(err, http.ErrServerClosed) {
-		log.Print(err)
-	}
+	go a.acceptControl(sock)
+	<-stop
+	sock.Close()
 	a.mu.Lock()
+	a.stopWeb()
+}
+
+func (a *app) startWeb() error {
+	s := a.settings
+	if err := s.verify(); err != nil {
+		return err
+	}
+	root, _ := fs.Sub(assets, "web/dist")
+	mux := http.NewServeMux()
+	mux.HandleFunc("/api/", a.api)
+	mux.Handle("/", http.FileServerFS(root))
+	srv := http.Server{Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("X-Content-Type-Options", "nosniff")
+		w.Header().Set("X-Frame-Options", "DENY")
+		w.Header().Set("Content-Security-Policy", "default-src 'self'; img-src 'self' data:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
+		w.Header().Set("Referrer-Policy", "no-referrer")
+		mux.ServeHTTP(w, r)
+	}), ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 15 * time.Second, WriteTimeout: 50 * time.Second, IdleTimeout: 60 * time.Second, MaxHeaderBytes: 32768}
+	l, e := net.Listen("tcp", net.JoinHostPort(s.Bind, strconv.Itoa(s.Port)))
+	if e != nil {
+		return e
+	}
+	if s.HTTPS {
+		pair, _ := tls.X509KeyPair(s.Cert, s.Key)
+		l = tls.NewListener(l, &tls.Config{Certificates: []tls.Certificate{pair}, MinVersion: tls.VersionTLS12})
+	}
+	a.web = &srv
+	go func() {
+		if err := srv.Serve(l); err != nil && !errors.Is(err, http.ErrServerClosed) {
+			log.Print(err)
+			a.mu.Lock()
+			defer a.mu.Unlock()
+			if a.web == &srv {
+				a.stopWeb()
+			}
+		}
+	}()
+	return nil
+}
+func (a *app) stopWeb() {
+	if a.web != nil {
+		a.web.Close()
+		a.web = nil
+	}
+	a.token = ""
 }

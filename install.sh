@@ -9,8 +9,15 @@ case "$(uname -m)" in
  aarch64|arm64) arch=arm64;;
  *) die '暂不支持此架构';;
 esac
-tag=${1:-latest}
-[[ $tag == latest || $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die '版本号示例 v0.1.2'
+tag=latest
+cli_only=0
+for arg in "$@"; do
+ case "$arg" in
+  --cli-only) cli_only=1;;
+  *) tag=$arg;;
+ esac
+done
+[[ $tag == latest || $tag =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]] || die '版本号示例 v0.1.3'
 if ! command -v python3 >/dev/null || ! command -v runuser >/dev/null || ! command -v curl >/dev/null; then
  command -v apt-get >/dev/null || die '请先安装 python3、curl、util-linux'
  apt-get update && apt-get install -y python3 curl ca-certificates util-linux
@@ -43,6 +50,17 @@ if ! id poly >/dev/null 2>&1; then
 else
  [[ $(id -u poly) != 0 && $(id -gn poly) == poly && $(getent passwd poly | cut -d: -f6) == "$state" ]] || die '已存在同名账户，请检查'
 fi
+if [[ ! -f "$state/admin.json" && $cli_only == 0 && -t 0 ]]; then
+ read -rp '启用网页面板？输入 n 使用纯命令行模式 [Y/n] › ' answer || answer=y
+ if [[ $answer == [nN] || $answer == no ]]; then cli_only=1; fi
+fi
+if [[ $cli_only == 1 || -e "$state/web.disabled" ]]; then
+ python3 - "$tag" <<'PYVER'
+import sys
+if tuple(map(int, sys.argv[1][1:].split("."))) < (0, 1, 3):
+    sys.exit("纯命令行模式需要 v0.1.3 或更高版本")
+PYVER
+fi
 install -d -m 700 -o poly -g poly "$state"
 install -d -m 755 "$base" /usr/local/bin
 [[ ! -e /usr/local/bin/poly || -f "$base/poly-server" ]] || die '已有其他 poly 命令'
@@ -72,6 +90,9 @@ install -m 644 cores.json "$base/"
 install -m 755 poly /usr/local/bin/poly
 install -m 644 poly.service /etc/systemd/system/poly.service
 cd /
+if [[ $cli_only == 1 ]]; then
+ runuser -u poly -- touch -- "$state/web.disabled"
+fi
 if [[ ! -f "$state/admin.json" ]]; then
  runuser -u poly -- env POLY_DATA="$state" "$base/poly-server" init
 else
@@ -84,5 +105,9 @@ systemctl is-active --quiet poly
 /usr/local/bin/poly restore-timer
 trap - ERR
 echo '安装完成。输入 poly 打开管理菜单。'
+if [[ -e "$state/web.disabled" ]]; then
+ echo '纯命令行模式。输入 poly nodes 管理节点，poly web on 开启网页。'
+ exit 0
+fi
 echo '首次安装默认仅监听本机。使用 poly https panel.example.com 自动签发并开放面板 HTTPS。'
 echo '仅本机使用可在电脑运行 ssh -N -L 20530:127.0.0.1:20530 root@服务器地址'

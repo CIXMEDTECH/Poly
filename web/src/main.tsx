@@ -32,6 +32,8 @@ import {
   EyeOff,
   Check,
   RefreshCw,
+  Shuffle,
+  LoaderCircle,
   Terminal,
   Upload,
   Layers3,
@@ -72,7 +74,7 @@ const blank: Node = {
   Protocol: "vless",
   Secret: "",
   Cert: "",
-  Port: 443,
+  Port: 0,
   Enabled: true,
   Transport: "tcp",
   Path: "/",
@@ -141,7 +143,7 @@ function Login({ on }: { on: (s: State) => void }) {
           {busy ? "正在验证" : "登录"} <ArrowRight />
         </button>
         <small>
-          <LockKeyhole /> 单管理员 · Poly v0.1.2
+          <LockKeyhole /> 单管理员 · Poly v0.1.3
         </small>
       </form>
     </div>
@@ -297,6 +299,13 @@ function App() {
     [online, connect] = useState(true),
     [samples, history] = useState<Stats[]>([]);
   const ref = useRef<HTMLDialogElement>(null);
+  const portRequest = useRef(0);
+  const [picking, pick] = useState(false);
+  const [generating, setGenerating] = useState(false);
+  function cancelPick() {
+    portRequest.current++;
+    pick(false);
+  }
   function update(data: State) {
     set((prev) =>
       prev && prev.Config.Revision > data.Config.Revision ? prev : data,
@@ -370,6 +379,8 @@ function App() {
       .includes(query.toLowerCase()),
   );
   function show(name: string) {
+    cancelPick();
+    setGenerating(false);
     fail("");
     modal(name);
   }
@@ -414,42 +425,34 @@ function App() {
       wait(false);
     }
   }
-  function suggestedPort(proto: string) {
-    let port = local(proto) ? 1080 : 443;
-    const blocked = new Set(
-      c.Nodes.filter(
-        (v) =>
-          v.Enabled &&
-          (["shadowsocks", "ss2022", "tunnel"].includes(proto) ||
-            ["shadowsocks", "ss2022", "tunnel"].includes(v.Protocol) ||
-            udp(proto) === udp(v.Protocol)),
-      ).flatMap((v) =>
-        Array.from(
-          { length: (v.PortEnd || v.Port) - v.Port + 1 },
-          (_, i) => v.Port + i,
-        ),
-      ),
-    );
-    if (!udp(proto)) {
-      const panel = new URL(s!.Panel);
-      blocked.add(
-        Number(panel.port || (panel.protocol === "https:" ? 443 : 80)),
-      );
-      if (c.Network.Stats || c.Network.ProbeURL)
-        blocked.add(c.Network.MetricsPort || 39109);
+  async function randomPort(n: Node) {
+    const request = ++portRequest.current;
+    pick(true);
+    fail("");
+    try {
+      const Port = await api("port", {
+        Node: { Protocol: n.Protocol, Port: n.Port, PortEnd: n.PortEnd },
+      });
+      if (request === portRequest.current)
+        edit((old) => ({
+          ...old,
+          Port,
+          PortEnd:
+            old.Protocol === "tunnel" && old.PortEnd
+              ? Port + old.PortEnd - old.Port
+              : 0,
+        }));
+    } catch (e) {
+      if (request === portRequest.current) fail((e as Error).message);
+    } finally {
+      if (request === portRequest.current) pick(false);
     }
-    while (blocked.has(port)) port = port === 443 ? 8443 : port + 1;
-    return port;
   }
   function editor(n?: Node) {
-    const fresh = {
-      ...blank,
-      Port: suggestedPort(blank.Protocol),
-      Cert: c.Certs[0]?.ID || "",
-      Enabled: true,
-    };
+    const fresh = { ...blank, Cert: c.Certs[0]?.ID || "" };
     edit(n || fresh);
     show("node");
+    if (!n) void randomPort(fresh);
   }
   async function output(n: Node) {
     try {
@@ -655,8 +658,8 @@ function App() {
           </div>
         </div>
       </aside>
-      <main>
-        <div className="wrap">
+      <main aria-busy={busy}>
+        <div className="wrap" key={page}>
           <div className="top">
             <div>
               <h1>{pages[page]}</h1>
@@ -901,6 +904,7 @@ function App() {
           <form
             onSubmit={(e) => {
               e.preventDefault();
+              if (generating || picking || busy) return;
               change(
                 "save",
                 {
@@ -924,6 +928,7 @@ function App() {
                 <button
                   type="button"
                   key={key}
+                  disabled={generating || busy}
                   className={key === p ? "picked" : ""}
                   onClick={() => {
                     if (key !== p)
@@ -934,10 +939,7 @@ function App() {
                         Address: key === "naive" ? "" : node.Address,
                         Listen: node.Listen,
                         Protocol: key,
-                        Port:
-                          !node.ID && node.Port === suggestedPort(p)
-                            ? suggestedPort(key)
-                            : node.Port,
+                        Port: node.Port,
                         Secret: "",
                         Transport: "tcp",
                         Enabled: node.Enabled,
@@ -958,27 +960,47 @@ function App() {
                   onChange={(e) => patch({ Name: e.target.value })}
                 />
               </label>
-              <label>
-                {p === "tunnel" ? "监听起始端口" : "端口 · "}
-                {p === "tunnel"
-                  ? ""
-                  : udp(p)
-                    ? "UDP"
-                    : !local(p) && !tls(p)
-                      ? "TCP + UDP"
-                      : "TCP"}
-                <input
-                  required
-                  type="number"
-                  min="1"
-                  max="65535"
-                  value={node.Port || ""}
-                  onChange={(e) => patch({ Port: +e.target.value })}
-                />
-              </label>
+              <div className="genfield">
+                <label htmlFor="node-port">
+                  {p === "tunnel" ? "监听起始端口" : "端口 · "}
+                  {p === "tunnel"
+                    ? ""
+                    : udp(p)
+                      ? "UDP"
+                      : !local(p) && !tls(p)
+                        ? "TCP + UDP"
+                        : "TCP"}
+                </label>
+                <div className="genrow">
+                  <input
+                    id="node-port"
+                    placeholder={picking ? "选择中…" : "端口"}
+                    required
+                    type="number"
+                    min="1"
+                    max="65535"
+                    value={node.Port || ""}
+                    onChange={(e) => {
+                      cancelPick();
+                      patch({ Port: +e.target.value });
+                    }}
+                  />
+                  <button
+                    type="button"
+                    className="gen"
+                    title="随机端口"
+                    aria-label="随机端口"
+                    disabled={picking || busy}
+                    onClick={() => randomPort(node)}
+                  >
+                    {picking ? <LoaderCircle className="spin" /> : <Shuffle />}
+                  </button>
+                </div>
+              </div>
             </div>
             <NodeOptions
               key={p}
+              onGenerating={setGenerating}
               node={node}
               config={c}
               autoAddress={s.AutoAddress}
@@ -988,7 +1010,11 @@ function App() {
               <button type="button" onClick={() => show("")}>
                 取消
               </button>
-              <button className="primary" disabled={busy}>
+              <button
+                className="primary"
+                disabled={busy || picking || generating}
+              >
+                {busy && <LoaderCircle className="spin" />}
                 {busy ? "正在校验…" : "保存"}
               </button>
             </footer>

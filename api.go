@@ -15,6 +15,7 @@ import (
 )
 
 type app struct {
+	web             *http.Server
 	publicIP        string
 	job             job
 	panel           panelState
@@ -51,7 +52,7 @@ func (a *app) event(msg string) {
 		a.events = a.events[:100]
 	}
 }
-func (a *app) view() M {
+func (a *app) redacted() Config {
 	c := a.c
 	c.Certs = append([]Certificate{}, c.Certs...)
 	c.Nodes = append([]Node{}, c.Nodes...)
@@ -79,6 +80,10 @@ func (a *app) view() M {
 		policy.Outbounds[i].Password = ""
 	}
 	c.Policy = &policy
+	return c
+}
+func (a *app) view() M {
+	c := a.redacted()
 	choices := map[string][]string{}
 	assignment := map[string]string{}
 	for p := range protocols {
@@ -310,6 +315,9 @@ func (a *app) api(w http.ResponseWriter, r *http.Request) {
 	}
 	a.mu.Lock()
 	defer a.mu.Unlock()
+	if r.Context().Err() != nil {
+		return
+	}
 	cookie := func(value string, age int) {
 		http.SetCookie(w, &http.Cookie{Name: "poly", Value: value, Path: "/api/", HttpOnly: true, Secure: a.settings.HTTPS, SameSite: http.SameSiteStrictMode, MaxAge: age})
 	}
@@ -341,6 +349,14 @@ func (a *app) api(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	switch r.URL.Path {
+	case "/api/port":
+		port, err := a.suggestPort(q.Node.Port, q.Node.lastPort()-q.Node.Port)
+		if err != nil {
+			fail(400, err.Error())
+			return
+		}
+		out.Encode(port)
+		return
 	case "/api/generate":
 		values, err := generate(q.Node, q.Action)
 		if err != nil {
@@ -394,26 +410,16 @@ func (a *app) api(w http.ResponseWriter, r *http.Request) {
 		out.Encode(result)
 		return
 	case "/api/export":
-		for _, n := range a.c.Nodes {
-			if n.ID == q.ID {
-				if n.Protocol == "tunnel" {
-					fail(400, "端口中转无需客户端配置")
-					return
-				}
-				host := a.clientHost(n)
-				if host == "" || !validHost(host) || n.needsCert() && n.Cert == "" {
-					fail(400, "请先配置服务器地址或证书")
-					return
-				}
-				n.PrivateKey = ""
-				if t := a.c.certificate(n.Cert); t != nil && n.SNI == "" {
-					n.SNI = t.Domain
-				}
-				out.Encode(M{"Node": n, "Host": host})
-				return
+		n, host, err := a.exportNode(q.ID)
+		if err != nil {
+			code := 400
+			if n == nil {
+				code = 404
 			}
+			fail(code, err.Error())
+			return
 		}
-		fail(404, "节点不存在")
+		out.Encode(M{"Node": n, "Host": host})
 		return
 	case "/api/state":
 	default:
@@ -421,4 +427,25 @@ func (a *app) api(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	out.Encode(a.view())
+}
+
+func (a *app) exportNode(id string) (*Node, string, error) {
+	for _, n := range a.c.Nodes {
+		if n.ID != id {
+			continue
+		}
+		n.PrivateKey = ""
+		if n.Protocol == "tunnel" {
+			return &n, "", errors.New("端口中转无需客户端配置")
+		}
+		host := a.clientHost(n)
+		if !validHost(host) || n.needsCert() && n.Cert == "" {
+			return &n, "", errors.New("请先配置服务器地址或证书")
+		}
+		if t := a.c.certificate(n.Cert); t != nil && n.SNI == "" {
+			n.SNI = t.Domain
+		}
+		return &n, host, nil
+	}
+	return nil, "", errors.New("节点不存在")
 }

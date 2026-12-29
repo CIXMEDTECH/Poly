@@ -1,6 +1,6 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { share } from "../src/data.ts";
+import { share, realityTarget } from "../src/data.ts";
 const node = {
   Name: "示例 A",
   Protocol: "vless",
@@ -93,4 +93,13 @@ test("WireGuard import preserves base64 padding and bracketed addresses", async 
   assert.equal(out.Address, "2001:db8::1");
   assert.equal(out.Port, 51820);
   assert.throws(() => parseWireGuard(conf + "\n[Peer]", "bad"));
+});
+
+test("REALITY target uses first non-empty SNI and clears with it", () => {
+  assert.equal(
+    realityTarget("  a.example.org，b.example.org"),
+    "a.example.org:443",
+  );
+  assert.equal(realityTarget("  , b.example.org "), "b.example.org:443");
+  assert.equal(realityTarget(" , "), "");
 });

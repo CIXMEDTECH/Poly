@@ -1,3 +1,7 @@
+export function realityTarget(sni = "") {
+  const first = sni.split(/[,，\s]+/).find(Boolean);
+  return first ? first + ":443" : "";
+}
 export const protocols: Record<string, string> = {
   vless: "VLESS",
   vmess: "VMess",

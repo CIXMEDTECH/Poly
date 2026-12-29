@@ -75,7 +75,7 @@ panel_tls() (
     [[ -n $result ]] || exit 0
     systemctl try-restart poly || exit 1
   elif [[ $mode == auto-https ]]; then
-    if systemctl restart poly && sleep 2 && systemctl is-active --quiet poly; then
+    if systemctl restart poly && sleep 2 && systemctl is-active --quiet poly && server web status >/dev/null; then
       runuser -u poly -- rm -f -- "$state/.https-backup-$$"
     else
       runuser -u poly -- mv -- "$state/.https-backup-$$" "$state/admin.json"
@@ -97,7 +97,7 @@ automatic() {
     die "找不到 $domain 的签发记录"
   fi
   if [[ $mode == auto-https ]]; then
-    warn "将为 $domain 申请 Let's Encrypt 证书并同意其服务条款。默认本机监听将改为公网 IPv4 HTTPS，保留面板端口。"
+    warn "将为 $domain 申请 Let's Encrypt 证书并同意其服务条款。启用网页时，默认本机监听将改为公网 IPv4 HTTPS，保留面板端口。"
     warn '请确保域名解析到本机，TCP 80 可从公网访问且未被占用，面板端口已放行。'
     if ! command -v certbot >/dev/null; then
       apt-get update
@@ -156,15 +156,16 @@ menu() {
     printf '  %s 7%s  启动服务        %s 8%s  停止服务\n' "$green" "$reset" "$yellow" "$reset"
     printf '  %s 9%s  重启服务        %s10%s  运行状态\n' "$yellow" "$reset" "$cyan" "$reset"
     printf '  %s11%s  最近日志        %s12%s  更新 Poly\n' "$cyan" "$reset" "$green" "$reset"
-    printf '  %s13  卸载 Poly%s       %s 0%s  退出\n\n' "$red" "$reset" "$cyan" "$reset"
-    read -rp '请选择 [0-13]：' choice || return 0
+    printf '  %s13  卸载 Poly%s       %s14%s  节点管理\n' "$red" "$reset" "$cyan" "$reset"
+    printf '  %s15  网页面板开关%s    %s 0%s  退出\n\n' "$cyan" "$reset" "$cyan" "$reset"
+    read -rp '请选择 [0-15]：' choice || return 0
     case "$choice" in
       0) return 0;;
       1) "$0" info || true;;
       2) "$0" reset || true;;
       3) read -rp '新端口：' port; "$0" port "$port" || true;;
-      4) warn "自动申请将同意 Let's Encrypt 服务条款，默认本机监听将开放公网 IPv4 HTTPS。"
-         warn '域名须解析到本机，放行面板端口并保持 TCP 80 可用。'
+      4) warn "自动申请将同意 Let's Encrypt 服务条款，启用网页时，默认本机监听将开放公网 IPv4 HTTPS。"
+         warn '域名须解析到本机，保持 TCP 80 可用。如需公网访问网页，再放行面板端口。'
          read -rp '输入面板域名自动申请并续期，或输入 m 手动导入（回车取消）：' domain
          if [[ $domain == m ]]; then
            read -rep '证书链路径：' cert; read -rep '私钥路径：' key
@@ -179,6 +180,13 @@ menu() {
       11) "$0" logs || true;;
       12) "$0" update; return;;
       13) "$0" uninstall; return;;
+      14) "$0" nodes || true;;
+      15) "$0" web status || true
+          read -rp '1 开启网页  2 关闭网页（保留节点运行）  回车返回 › ' choice || return 0
+          case "$choice" in
+            1) "$0" web on || true;;
+            2) "$0" web off || true;;
+          esac;;
       *) warn '请输入菜单编号';;
     esac
   done
@@ -186,6 +194,8 @@ menu() {
 case "${1:-menu}" in
  menu) menu;;
  info) server info;;
+ nodes) server "$@";;
+ web) lock; server "$@";;
  version) server current;;
  port|bind) lock; configure "$1" "${2:?请提供新值}";;
  https)
@@ -217,5 +227,5 @@ case "${1:-menu}" in
  logs) journalctl -u poly -n 80 --no-pager;;
  update) exec bash "$base/install.sh" "${2:-latest}";;
  uninstall) uninstall;;
- *) die 'poly [info|version|port|bind|https|renew|reset|local|start|stop|restart|status|logs|update|uninstall]';;
+ *) die 'poly [nodes|web|info|version|port|bind|https|renew|reset|local|start|stop|restart|status|logs|update|uninstall]';;
 esac

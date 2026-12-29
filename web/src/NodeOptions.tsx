@@ -1,11 +1,14 @@
 import { useState, useRef, useEffect } from "react";
-import { api, stream, local, tls, Node, State } from "./data";
+import { RefreshCw, LoaderCircle, Eye, EyeOff } from "lucide-react";
+import { realityTarget, api, stream, local, tls, Node, State } from "./data";
 export default function NodeOptions({
+  onGenerating,
   node: n,
   patch,
   config: c,
   autoAddress,
 }: {
+  onGenerating: (pending: boolean) => void;
   node: Node;
   autoAddress: string;
   patch: (v: Partial<Node>) => void;
@@ -33,6 +36,7 @@ export default function NodeOptions({
   async function generate(key: keyof Node) {
     fail("");
     setPending(key);
+    onGenerating(true);
     try {
       const values = await api("generate", {
         Action: key,
@@ -45,7 +49,10 @@ export default function NodeOptions({
     } catch (e) {
       fail((e as Error).message);
     } finally {
-      setPending("");
+      if (active.current) {
+        setPending("");
+        onGenerating(false);
+      }
     }
   }
   const field = (
@@ -70,6 +77,11 @@ export default function NodeOptions({
           onChange={(e) =>
             patch({
               [key]: type === "number" ? +e.target.value : e.target.value,
+              ...(key === "SNI" &&
+              reality &&
+              (!n.Target || n.Target === realityTarget(n.SNI))
+                ? { Target: realityTarget(e.target.value) }
+                : {}),
               ...(key === "PrivateKey" ? { PublicKey: "" } : {}),
             })
           }
@@ -77,9 +89,10 @@ export default function NodeOptions({
         {type === "password" && n[key] && (
           <button
             type="button"
+            aria-label={(visible[key] ? "隐藏" : "显示") + title}
             onClick={() => reveal({ ...visible, [key]: !visible[key] })}
           >
-            {visible[key] ? "隐藏" : "显示"}
+            {visible[key] ? <EyeOff /> : <Eye />}
           </button>
         )}
         {["ShortID", "PrivateKey", "ClientID", "Obfs", "Secret"].includes(
@@ -89,10 +102,15 @@ export default function NodeOptions({
             type="button"
             className="gen"
             disabled={!!pending}
+            title={(n[key] ? "重新生成" : "生成") + title}
             aria-label={"生成" + title}
             onClick={() => generate(key)}
           >
-            {pending === key ? "生成中" : n[key] ? "重新生成" : "生成"}
+            {pending === key ? (
+              <LoaderCircle className="spin" />
+            ) : (
+              <RefreshCw />
+            )}
           </button>
         )}
       </div>
@@ -275,8 +293,8 @@ export default function NodeOptions({
           <h3>REALITY</h3>
           <p>
             无需本地证书。SNI
-            要匹配目标站证书，第一项用于导出。目标留空时使用首个 SNI 的 443
-            端口。
+            要匹配目标站证书，第一项用于导出。目标地址自动跟随首个 SNI，默认使用
+            443 端口。手动修改后保留自定义目标。
           </p>
           {field(
             "SNI",

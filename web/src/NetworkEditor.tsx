@@ -354,7 +354,7 @@ export default function NetworkEditor({
         })}
       </div>
       {tab === 0 && (
-        <>
+        <div className="tabcontent">
           <details open>
             <summary>全局设置</summary>
             <div className="netgrid">
@@ -470,10 +470,10 @@ export default function NetworkEditor({
               重置网络草稿
             </button>
           </details>
-        </>
+        </div>
       )}
       {tab === 1 && (
-        <>
+        <div className="tabcontent">
           <p>
             按顺序匹配。新规则默认对全部节点生效，多个值用逗号分隔。Xray
             默认直连，sing-box 默认走 {box.Final || "direct"}。
@@ -603,10 +603,10 @@ export default function NetworkEditor({
               </>
             )}
           />
-        </>
+        </div>
       )}
       {tab === 2 && (
-        <>
+        <div className="tabcontent">
           {
             <>
               {" "}
@@ -780,10 +780,10 @@ export default function NetworkEditor({
               </>
             )}
           />
-        </>
+        </div>
       )}
       {tab === 3 && (
-        <>
+        <div className="tabcontent">
           <p>
             全局自动测速使用基础配置中的 Xray 测试 URL。请先填写 HTTPS
             地址，再选择两端都可用的成员。其他策略仅供标明的内核使用。
@@ -847,10 +847,10 @@ export default function NetworkEditor({
               </>
             )}
           />
-        </>
+        </div>
       )}
       {tab === 4 && (
-        <>
+        <div className="tabcontent">
           <h3>共享 DNS</h3>
           <p>
             修改后将同时更新 Xray 和 sing-box 的默认 DNS，保留 Xray
@@ -942,10 +942,10 @@ export default function NetworkEditor({
               需要主动解析域名时，请同时调整基础配置中的 Freedom 或路由策略。
             </p>
           </details>
-        </>
+        </div>
       )}
       {tab === 5 && (
-        <>
+        <div className="tabcontent">
           {
             <>
               <h3>连接策略</h3>
@@ -970,7 +970,7 @@ export default function NetworkEditor({
               )}
             </pre>
           </details>
-        </>
+        </div>
       )}
       <footer>
         <button className="primary" disabled={busy}>
